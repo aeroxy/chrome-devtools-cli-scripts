@@ -344,6 +344,35 @@ Things to know:
 
 Status (2026-11-16): `post` published an 8-second, 11 MB video with text from the feed, and `comment` commented on it from the post's page. LinkedIn's own success toast linked to the same post URL `post` returned, and the reloaded post page showed the video, the text and the comment under the id `comment` returned. A second, text-only post had a line break, a blank line and two blank lines in a row, and a comment on it had a line break and a blank line; LinkedIn stored and showed both exactly as written. Both posts were then deleted, with their comments. An image post, a JPEG screenshot, was also published (2026-11-18), with a comment: the post showed the image, and its hashtags, an inline one included, were links. `recent` and `comments` were checked against the account's own posts, and the dates `recent` reads from post ids matched when the posts were made.
 
+## v2ex.js
+
+Posts a topic to a V2EX node as you, and reads your topics and the replies to a topic, through the form and the public API V2EX's own site uses, in a signed-in tab. `post` publishes; `recent` and `replies` only read.
+
+| Function | What it does |
+| --- | --- |
+| `post` | Publishes a topic and returns its `id` and `url`, with the `node` and `title` V2EX stored. Args: `node` (required: the last part of the node's address, such as `create` for `/go/create`), `title` (required, at most 120 characters), `text` (the body, at most 20000 characters), `syntax` (`markdown`, the default, or `default`). |
+| `recent` | Your latest topics, newest first: id, url, date, node, title, replies, text. Args: `limit` (default 10). It reads the first page of your topics, so it returns about 20 at most. |
+| `replies` | The newest replies to a topic, oldest of them first, with `mine` marking yours: id, author, date, text. Args: `topic` (its URL or id), `limit` (default 10, at most 50). |
+
+```bash
+chrome-devtools --target <name> adapter v2ex.js recent
+chrome-devtools --target <name> adapter v2ex.js post -a node=create -a syntax=default -a title="..." -a text="$(cat body.txt)"
+chrome-devtools --target <name> adapter v2ex.js replies -a topic=<url from post>
+```
+
+Things to know:
+
+- `post` works on any `www.v2ex.com` page. It asks `/poll_once` for the one-time code V2EX's write page asks for, then sends that page's own form to `/write`; the code is never returned or logged. V2EX answers a published topic with a redirect to `/t/<id>`. It answers a refusal (no title, an expired code) with the write page again, and `post` passes on the reasons from its problem box.
+- `syntax` decides the layout. V2EX's own default, `markdown`, joins lines with no blank line between them into one paragraph, so two links on separate lines show on one line. `default` keeps every line break as typed. Both turn a YouTube link alone on its line into an embedded player, and both link a bare domain in the text, such as `socket.io`.
+- `node` is checked against V2EX first, so a mistyped name stops before anything is sent. On the site, the author of a topic gets EDIT and MOVE (to another node) buttons on it; no function here does either.
+- `recent` reads your topics page, then each topic by id. V2EX's API list of a member's topics is cached: it still lacked a topic that had been up for a few minutes, so it can't tell you what's already posted. Run `recent` before `post`, and again before retrying a `post` that failed or timed out.
+- Replying to a topic isn't implemented.
+- `post` publishes immediately, publicly, and can't be undone from here. Agents: confirm the node, the title and the text with the user first.
+- `recent`, `replies` and the node check use V2EX's public API, which needs no token. The one-time code is the only token `post` handles, and it reads it inside the page.
+- These are V2EX's page internals and public API, so an update can break them.
+
+Status (2026-11-22): `post` published a topic in 分享创造 with `syntax=default`, a title, seven paragraphs, two bare links and a YouTube link. The topic page showed the node, the title, a link per line and the video embedded, and `recent` listed it at once. Its refusals were checked without sending anything: no node, no title, an unknown node, a bad `syntax` and a 121-character title. A form with no title and a wrong one-time code was refused by V2EX and published nothing, and its reasons were read from the problem box. `replies` was checked on an older topic with six replies and on the new one, which has none; `mine` has not been seen true.
+
 ## Adding a script
 
 - One file per site, with the `// ==UserAdapter==` header and an `@domain`.
