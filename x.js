@@ -6,8 +6,9 @@
 // Post and reply on X as you, through the API client X's own web app uses, in a signed-in tab.
 //
 //   chrome-devtools --target <name> navigate https://x.com/home
-//   chrome-devtools --target <name> adapter <skill-folder>/scripts/x.js prepare
+//   chrome-devtools --target <name> adapter <skill-folder>/scripts/x.js prepare [-a count=4]
 //   chrome-devtools --target <name> fill '#x-media' clip.mp4
+//   chrome-devtools --target <name> fill '#x-media-2' second.png
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/x.js post -a text="..."
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/x.js reply -a to=<url from post> -a text="..."
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/x.js recent [-a limit=10]
@@ -15,11 +16,11 @@
 //
 // recent and replies only read. recent lists your latest posts, newest first, as your profile's Posts tab does (your replies in your own threads included, reposts left out), with id, url, date, replyTo (the post it replies to, or null) and text, links expanded from t.co. replies lists the replies X shows under a post, marking yours with mine.
 //
-// prepare adds a hidden file input for fill to put one image, GIF or video in. A text-only post needs neither prepare nor fill.
+// prepare adds hidden file inputs for fill, one file each: #x-media, and with count (up to 4) #x-media-2 and so on. A text-only post needs neither prepare nor fill.
 //
-// post publishes text, with the file in #x-media attached if there is one, returns the post's id and url, and empties the input, so posting again needs a new fill. Hashtags, @mentions and links in text work as typed: X links them itself.
+// post publishes text with the media in those inputs attached, in their order: up to 4 images, or one GIF or video, as X allows. It returns the post's id and url and empties the inputs, so posting again needs new fills. Hashtags, @mentions and links in text work as typed: X links them itself.
 //
-// reply posts a reply to a post and returns its id and url. Pass the post's URL: the CLI turns a bare 19-digit id into a rounded number. Replying to your own latest post, one after another, makes a thread. reply attaches no media.
+// reply posts a reply to a post and returns its id and url, with the media in the inputs attached the same way, and empties them. It needs text, media or both. Pass the post's URL: the CLI turns a bare 19-digit id into a rounded number. Replying to your own latest post, one after another, makes a thread.
 //
 // Run them on any signed-in x.com page. X's page kept answering from a background tab in testing.
 //
@@ -28,6 +29,8 @@
 // post and reply publish immediately as you, publicly unless the account is protected, and cannot be undone from here. Agents: confirm the text and any media with the user first.
 
 const INPUT_ID = 'x-media';
+// The most images one post carries, as X allows. A GIF or a video goes alone.
+const MAX_IMAGES = 4;
 // Upload chunk size. X's APPEND command takes up to 5 MB per chunk.
 const CHUNK_BYTES = 4 * 1024 * 1024;
 
@@ -123,11 +126,11 @@ async function uploadMedia(file) {
 }
 
 // Publishes with CreateTweet, as the web app's composer does. semantic_annotation_options is what the composer sent from a profile page (a post) and a post's page (a reply).
-async function createTweet(text, { mediaId, replyTo } = {}) {
+async function createTweet(text, { mediaIds = [], replyTo } = {}) {
   const data = await graphql('CreateTweet', {
     tweet_text: text,
     ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo, exclude_reply_user_ids: [] } } : {}),
-    media: { media_entities: mediaId ? [{ media_id: mediaId, tagged_users: [] }] : [], possibly_sensitive: false },
+    media: { media_entities: mediaIds.map((id) => ({ media_id: id, tagged_users: [] })), possibly_sensitive: false },
     semantic_annotation_ids: [],
     disallowed_reply_options: null,
     semantic_annotation_options: { composition_signal_1: true, source: replyTo ? 'Unknown' : 'Profile' },
@@ -186,25 +189,51 @@ function textOf(post) {
 
 const postText = (value) => String(value ?? '').replace(/\r\n?/g, '\n').trim();
 
-// Adds the hidden file input that fill puts the media in. It lasts until the page reloads.
-async function prepare() {
+// The inputs prepare added, in order: #x-media, then #x-media-2, #x-media-3 and so on.
+function mediaInputs() {
+  const number = (input) => Number(input.id.slice(INPUT_ID.length + 1));
+  const more = [...document.querySelectorAll(`input[type="file"][id^="${INPUT_ID}-"]`)].filter((i) => number(i) > 1).sort((a, b) => number(a) - number(b));
+  return [document.getElementById(INPUT_ID), ...more].filter(Boolean);
+}
+
+// The files in those inputs, checked against what one post can carry: up to 4 images, or one GIF or video.
+function mediaFiles() {
+  const files = mediaInputs().flatMap((input) => [...input.files]);
+  files.forEach(mediaCategory);
+  if (files.length > 1 && files.some((f) => mediaCategory(f) !== 'tweet_image')) throw new Error('X posts a GIF or a video on its own. Put one GIF or video, or up to 4 images, in the inputs.');
+  if (files.length > MAX_IMAGES) throw new Error(`X posts up to ${MAX_IMAGES} images at a time; the inputs hold ${files.length}.`);
+  return files;
+}
+
+const clearMedia = () => mediaInputs().forEach((input) => { input.value = ''; });
+
+// Adds the hidden file inputs that fill puts the media in, one file each: #x-media, and with count #x-media-2 and so on. They last until the page reloads.
+async function prepare(ctx) {
   app();
-  if (!document.getElementById(INPUT_ID)) {
-    document.body.append(Object.assign(document.createElement('input'), { type: 'file', id: INPUT_ID, accept: 'image/*,video/*', hidden: true }));
+  const count = Math.min(Math.max(Math.trunc(Number(ctx.args.count)) || 1, 1), MAX_IMAGES);
+  const selectors = [];
+  for (let n = 1; n <= count; n++) {
+    const id = n === 1 ? INPUT_ID : `${INPUT_ID}-${n}`;
+    if (!document.getElementById(id)) document.body.append(Object.assign(document.createElement('input'), { type: 'file', id, accept: 'image/*,video/*', hidden: true }));
+    selectors.push(`#${id}`);
   }
-  return { selector: `#${INPUT_ID}` };
+  return { selector: selectors[0], selectors };
+}
+
+// Uploads the files one after another, keeping their order.
+async function uploadAll(files) {
+  const ids = [];
+  for (const file of files) ids.push(await uploadMedia(file));
+  return ids;
 }
 
 async function post(ctx) {
   const text = postText(ctx.args.text);
-  const input = document.getElementById(INPUT_ID);
-  const file = input?.files?.[0];
-  if (!text && !file) throw new Error(`Pass text, or put media in #${INPUT_ID} with prepare and fill, or both`);
-  if (file) mediaCategory(file);
-  const mediaId = file ? await uploadMedia(file) : undefined;
-  const posted = await createTweet(text, { mediaId });
-  if (input) input.value = '';
-  return { ...posted, text, media: file ? file.name : null };
+  const files = mediaFiles();
+  if (!text && !files.length) throw new Error(`Pass text, or put media in #${INPUT_ID} with prepare and fill, or both`);
+  const posted = await createTweet(text, { mediaIds: await uploadAll(files) });
+  clearMedia();
+  return { ...posted, text, media: files.map((f) => f.name) };
 }
 
 // Your latest posts, newest first, as your profile's Posts tab lists them, without reposts.
@@ -238,6 +267,9 @@ async function replies(ctx) {
 async function reply(ctx) {
   const replyTo = postId(ctx.args.to);
   const text = postText(ctx.args.text);
-  if (!text) throw new Error('text is required');
-  return { ...(await createTweet(text, { replyTo })), to: replyTo, text };
+  const files = mediaFiles();
+  if (!text && !files.length) throw new Error(`Pass text, or put media in #${INPUT_ID} with prepare and fill, or both`);
+  const posted = await createTweet(text, { replyTo, mediaIds: await uploadAll(files) });
+  clearMedia();
+  return { ...posted, to: replyTo, text, media: files.map((f) => f.name) };
 }

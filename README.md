@@ -120,8 +120,8 @@ Posts video notes and image notes, and comments, as you on RedNote (Xiaohongshu,
 
 | Function | What it does |
 | --- | --- |
-| `prepare` | Adds a hidden file input, `#rednote-media`, for `fill` to put one video or image in. The publish page's own input would start the page's uploader instead. |
-| `post` | Uploads the video or image in `#rednote-media`, publishes it as a video note (a video) or an image note (an image) and returns its `id`, a `url` that opens it and its `kind`. Args: `title` (at most 20 characters), `description`, `hashtags` (RedNote topic names, separated by spaces or commas, `#` optional), `visibility` (`everyone`, `friends` or `only_me`; default `everyone`). It needs at least one of `title`, `description` and `hashtags`. |
+| `prepare` | Adds hidden file inputs for `fill`, one file each: `#rednote-media`, and with `count` (up to 18) `#rednote-media-2` and so on. The publish page's own input would start the page's uploader instead. |
+| `post` | Uploads the media in those inputs, publishes it as a video note (one video) or an image note (up to 18 images, in the inputs' order) and returns its `id`, a `url` that opens it, its `kind` and how many `images`. Args: `title` (at most 20 characters), `description`, `hashtags` (RedNote topic names, separated by spaces or commas, `#` optional), `visibility` (`everyone`, `friends` or `only_me`; default `everyone`). It needs at least one of `title`, `description` and `hashtags`. |
 | `comment` | Posts a comment as you and returns its id. Args: `note` (the note's URL, such as `url` from `post`, or its 24-character id), `text`. |
 | `recent` | Your latest notes, newest first, up to 10: id, a `url` that opens it, date, title. Args: `limit` (default 10). |
 | `comments` | The first comments on a note, with `mine` marking yours. Args: `note` (a URL from `post` or `recent`). |
@@ -145,7 +145,7 @@ Things to know:
 - `title` is counted the way the publish page counts it: a Chinese character as one, two ASCII characters as one.
 - `friends` means mutual follows only. Comments and copying the note's text (允许正文复制) are allowed, the publish page's defaults for a new note.
 - Some topics carry a campaign (活动). The publish page joins it when you pick such a topic from its list; `post` doesn't.
-- An image note takes one JPEG, PNG or WebP image. `post` uploads it in one request, as the cover frame goes up, and lists it the way the publish page does for an image note. It runs on the same publish page as a video note, with the same title, text, topics and visibility.
+- An image note takes up to 18 JPEG, PNG or WebP images. `post` uploads each in one request, as the cover frame goes up, and lists them, in the inputs' order, the way the publish page does for an image note. It runs on the same publish page as a video note, with the same title, text, topics and visibility.
 - `post` empties `#rednote-media` once the note is published, so running it again can't publish the same media twice. A page reload removes the input: run `prepare` and `fill` again.
 - The `url` from `post` carries the `xsec_token` RedNote's note pages ask for, from the note manager's list. The share link RedNote returns on publishing has none, and for the test note it showed "page isn't available".
 - `recent` runs on the creator site, like `post`, and `comments` on `www.xiaohongshu.com`, like `comment`. The note manager `recent` reads gives titles, not the notes' text. `comments` needs the `xsec_token` in a link from `post` or `recent`.
@@ -153,7 +153,7 @@ Things to know:
 - The page's own HTTP client signs every call, so the adapter never reads tokens or cookies. The upload permits RedNote hands `post` are used only inside the page: never returned, logged or written to disk.
 - It relies on RedNote's undocumented endpoints and on page internals (the publish page's `window._publisher` and the page's HTTP client module), so a RedNote update can break it.
 
-Status (2026-11-16): `post` published an 11 MB, 8-second video as only me, with its tab in the background. The note page showed the title, the blank line and the hashtag as a link, the note manager showed the video's first frame as the cover, and the note was then deleted. `comment` posted a comment on that note, which showed on the note page and was then deleted. `everyone` and `friends` visibility haven't been tried. `recent` and `comments` were checked against the account's own notes, and `comments` marked both of a note's link comments as yours. Topics inside `description` were checked up to the publish call: the real topic lookups, and the text and topic list RedNote would receive. No note with an inline topic has been published yet, so how RedNote shows one is unconfirmed. An image note was published (2026-11-18) with its topics in the closing line: the note page showed the image, the title, the text, four topics as links and the link comment. Topics inside `description` are still unconfirmed on the live site, since that note used the closing line.
+Status (2026-11-16): `post` published an 11 MB, 8-second video as only me, with its tab in the background. The note page showed the title, the blank line and the hashtag as a link, the note manager showed the video's first frame as the cover, and the note was then deleted. `comment` posted a comment on that note, which showed on the note page and was then deleted. `everyone` and `friends` visibility haven't been tried. `recent` and `comments` were checked against the account's own notes, and `comments` marked both of a note's link comments as yours. Topics inside `description` were checked up to the publish call: the real topic lookups, and the text and topic list RedNote would receive. No note with an inline topic has been published yet, so how RedNote shows one is unconfirmed. An image note was published (2026-11-18) with its topics in the closing line: the note page showed the image, the title, the text, four topics as links and the link comment. Topics inside `description` are still unconfirmed on the live site, since that note used the closing line. An image note of three PNG images (2160×2700) was published (2026-12-08) with six topics in the closing line: the note page showed the three images in order, the title and the six topics as links. Four link comments posted in a row hit RedNote's rate limit (`评论过快，等会儿再评`, code -9043) after the first; a few minutes apart they went through.
 
 ## x.js
 
@@ -161,9 +161,9 @@ Posts and replies as you on X, through the API client X's own web app uses, in a
 
 | Function | What it does |
 | --- | --- |
-| `prepare` | Adds a hidden file input, `#x-media`, for `fill` to put one image, GIF or video in. A text-only post doesn't need it. |
-| `post` | Publishes `text`, with the file in `#x-media` attached if there is one, and returns the post's `id` and `url`. Args: `text`. It needs text, media or both. |
-| `reply` | Posts a reply as you and returns its `id` and `url`. Args: `to` (the post's URL, such as `url` from `post`), `text`. |
+| `prepare` | Adds hidden file inputs for `fill`, one file each: `#x-media`, and with `count` (up to 4) `#x-media-2` and so on. A text-only post doesn't need it. |
+| `post` | Publishes `text` with the media in those inputs attached, in their order (up to 4 images, or one GIF or video), and returns the post's `id` and `url`. Args: `text`. It needs text, media or both. |
+| `reply` | Posts a reply as you, with the media in the inputs attached the same way, and returns its `id` and `url`. Args: `to` (the post's URL, such as `url` from `post`), `text`. It needs text, media or both. |
 | `recent` | Your latest posts, newest first, as your profile's Posts tab lists them, with your replies in your own threads and without reposts: id, url, date, `replyTo` (null unless it replies to a post), text with links expanded from t.co. Args: `limit` (default 10, at most 50). |
 | `replies` | The replies X shows under a post, with `mine` marking yours and links expanded. Args: `post` (its URL). |
 
@@ -182,12 +182,12 @@ Things to know:
 - Hashtags, @mentions and links in `text` work as typed: X links them itself. X applies its own length limit and duplicate-post check, and `post` passes X's error on.
 - A video is posted once X has finished processing it, as the web app does.
 - `post` empties `#x-media` once the post is published, so running it again can't post the same media twice. A page reload removes the input: run `prepare` and `fill` again.
-- Pass `to` as a URL. The CLI turns a bare 19-digit id into a rounded number, so `reply` refuses one. Replying to your own latest post, one after another, makes a thread. `reply` attaches no media.
+- Pass `to` as a URL. The CLI turns a bare 19-digit id into a rounded number, so `reply` refuses one. Replying to your own latest post, one after another, makes a thread. `post` and `reply` empty the inputs once they publish.
 - `post` and `reply` publish immediately, publicly unless the account is protected, and can't be undone from here. Agents: confirm the text and any media with the user before running them.
 - It borrows X's own API client from the page, which adds the bearer token, the CSRF token and the transaction id, so the adapter never reads tokens or cookies. The query id and feature list for posting come from X's code in the page, so they follow X's updates.
 - These are X's internal endpoints and page internals, so an X update can break them.
 
-Status (2026-11-16): `post` published an 8-second, 11 MB video with text, and `reply` replied to it. Read back from X, the post had the video (720×1280) and the reply was attached to it; both were then deleted. An image post, a JPEG screenshot with text, was also published (2026-11-18): the post showed the image, and its hashtags, an inline one included, were links. `recent` and `replies` were checked against the account's own posts: `replies` found both link replies under a post, with their links expanded from t.co.
+Status (2026-11-16): `post` published an 8-second, 11 MB video with text, and `reply` replied to it. Read back from X, the post had the video (720×1280) and the reply was attached to it; both were then deleted. An image post, a JPEG screenshot with text, was also published (2026-11-18): the post showed the image, and its hashtags, an inline one included, were links. `recent` and `replies` were checked against the account's own posts: `replies` found both link replies under a post, with their links expanded from t.co. A reply carrying two PNG images and no text was published (2026-12-08): the reply page showed both images.
 
 ## instagram.js
 
@@ -195,8 +195,8 @@ Posts a video as a Reel or an image as a photo, and comments, as you on Instagra
 
 | Function | What it does |
 | --- | --- |
-| `prepare` | Adds a hidden file input, `#ig-media`, for `fill` to put one video or image in. |
-| `post` | Uploads the video or image in `#ig-media`, publishes it as a Reel (a video) or a feed photo (an image) and returns its `id` and `url`. Args: `caption`. |
+| `prepare` | Adds hidden file inputs for `fill`, one file each: `#ig-media`, and with `count` (up to 10) `#ig-media-2` and so on. |
+| `post` | Uploads the media in those inputs, publishes it as a Reel (one video), a feed photo (one image) or a carousel (up to 10 images, in the inputs' order) and returns its `id` and `url`. Args: `caption`. |
 | `comment` | Posts a comment as you and returns its id. Args: `post` (the post's URL, such as `url` from `post`), `text`. |
 | `recent` | Your latest posts, newest first: id, url, date, caption. Args: `limit` (default 10, at most 50). |
 | `comments` | The first comments on a post, with `mine` marking yours. Args: `post` (its URL). |
@@ -213,7 +213,7 @@ Things to know:
 
 - Putting the video in the input needs a chrome-devtools whose `fill` takes a local file path when the selector matches a file input.
 - Run it on any signed-in `www.instagram.com` page. `post` loads the New post dialog's code itself, without opening the dialog.
-- `post` handles one video, published as a Reel, or one image, published as a feed photo. Carousels aren't supported. It reads a video's duration and size with Instagram's own container parser, so it takes MP4 and MOV files.
+- `post` handles one video, published as a Reel, one image, published as a feed photo, or several images, published as a carousel with the composer's `configureSidecar`. Give a carousel's images one shape: the composer crops them all to one, and a carousel of mixed shapes hasn't been tried. It reads a video's duration and size with Instagram's own container parser, so it takes MP4 and MOV files.
 - A photo must be from 4:5 to 1.91:1, the shapes Instagram's feed takes, and `post` refuses any other so you can crop it first. Instagram's photo uploader takes JPEG, so a PNG is redrawn as one first.
 - Hashtags and @mentions in `caption` work as typed. Comments and like counts stay on, as Instagram sets them for a new post.
 - Instagram picks a Reel's cover frame: `post` uses the composer's mode where Instagram takes it, instead of uploading a frame from the page.
@@ -223,7 +223,7 @@ Things to know:
 - It calls Instagram's own modules through the page's `require`, and those add the CSRF and session tokens, so the adapter never reads tokens or cookies.
 - These are Instagram's internal endpoints and page internals, so an Instagram update can break them.
 
-Status (2026-11-16): from a freshly loaded home page, `post` published an 8-second, 11 MB video as a public Reel and `comment` commented on it. The Reel page showed the video, the caption and one comment, and the Reel was then deleted. A background tab hasn't been tried. `recent` and `comments` were checked against the account's own Reels. Photos: a PNG copy of a screenshot, redrawn as JPEG, was checked through Instagram's photo uploader (the server answered `ok`) without posting it, and the JPEG screenshot itself was published as a feed photo (2026-11-18) with a comment. The post page showed the image, the caption with its inline hashtag as a link, and the comment.
+Status (2026-11-16): from a freshly loaded home page, `post` published an 8-second, 11 MB video as a public Reel and `comment` commented on it. The Reel page showed the video, the caption and one comment, and the Reel was then deleted. A background tab hasn't been tried. `recent` and `comments` were checked against the account's own Reels. Photos: a PNG copy of a screenshot, redrawn as JPEG, was checked through Instagram's photo uploader (the server answered `ok`) without posting it, and the JPEG screenshot itself was published as a feed photo (2026-11-18) with a comment. The post page showed the image, the caption with its inline hashtag as a link, and the comment. A carousel of three PNG images (2160×2700, redrawn as JPEG) was published (2026-12-08): Instagram's media info read it back as a carousel of three in order, with the caption, and five link comments went up 20 seconds apart.
 
 ## youtube.js
 
@@ -265,8 +265,8 @@ Posts text, link and image posts, and comments, as you on Reddit, through the en
 
 | Function | What it does |
 | --- | --- |
-| `prepare` | On the submit page's Images tab, adds a hidden file input, `#reddit-media`, for `fill` to put one image in. A text or link post doesn't need it. |
-| `post` | Publishes to the subreddit whose submit page the tab is on and returns the post's `id` and `url`. Args: `title` (required), `url` (makes it a link post; an image in `#reddit-media` makes it an image post instead), `text` (the body, in Markdown), `flair` (a flair id from `rules`). |
+| `prepare` | On the submit page's Images tab, adds hidden file inputs for `fill`, one image each: `#reddit-media`, and with `count` (up to 20) `#reddit-media-2` and so on. A text or link post doesn't need it. |
+| `post` | Publishes to the subreddit whose submit page the tab is on and returns the post's `id` and `url`. Args: `title` (required), `url` (makes it a link post; an image in `#reddit-media` makes it an image post instead, and several images in the inputs a gallery), `text` (the body, in Markdown), `flair` (a flair id from `rules`). |
 | `comment` | Posts a comment, in Markdown, on the post the tab is showing and returns its `comment` id and `url`. Args: `post` (the post's URL, such as `url` from `post`), `text`, and `parent` (a comment's id, `t1_...`, or its permalink) to reply to that comment instead. |
 | `rules` | What a subreddit asks of a post: the post types it takes (`postTypes`: `any`, `link` or `self`), the requirements it has set (flair, title and body rules, allowed domains), its rules, and its post flairs with their ids. Args: `subreddit`. |
 | `recent` | Your latest posts, newest first: id, url, date, subreddit, title, link, text. Args: `limit` (default 10, at most 50). |
@@ -291,14 +291,14 @@ Things to know:
 - `comment` checks that the tab shows the post you named, so it can't comment on the wrong one. A reply (`parent`) needs a page that shows that comment, such as its permalink: `comment` opens the comment's reply box and sends that box's own form, which adds Reddit's `parentId` and `commentDepth`.
 - `text` is Markdown in both functions, and a link or image post can have a body too.
 - Run `rules` before posting: a subreddit that requires a flair refuses a post without one, many require a body, some bar words from titles, and one whose `postTypes` is `link` or `self` takes no image post. `post` sets no NSFW or spoiler tag.
-- An image post runs on the submit page's Images tab (`/submit/?type=IMAGE`) and takes one JPEG, PNG, WebP or GIF. Reddit posts an image or a link, not both, so `post` refuses `url` together with an image: put the link in a comment. The image goes through the submit page's own Images field, which uploads it as it does a picked file, and `post` empties the input afterwards.
+- An image or gallery post runs on the submit page's Images tab (`/submit/?type=IMAGE`) and takes JPEG, PNG, WebP or GIF images, up to 20. Reddit posts images or a link, not both, so `post` refuses `url` together with an image: put the link in a comment. The images go through the submit page's own Images field, which uploads them as it does picked files, and `post` sends them as the submit form does (one as `image`, several as `gallery` items by media id) and empties the inputs afterwards.
 - A subreddit's AutoModerator can hold a new post for its moderators, and a subreddit you haven't joined is likelier to. The post still shows to you, so `post` and `recent` return `removed`: null for a post that is up, or the reason Reddit hides it, such as `automod_filtered`. Others can't see a held post until a moderator approves it.
 - Let the page load with its tab showing (`select-page`). Once, a Reddit page that loaded in a background tab froze until the tab was shown, and every chrome-devtools command waited behind it.
 - `post` and `comment` publish immediately and can't be undone from here. Agents: confirm the subreddit, the title, the link or image and the text with the user before running them.
 - Every request carries Reddit's CSRF token. Reddit's own scripts read it from the `csrf_token` cookie, and the adapter does the same inside the page, never returning or logging it. It touches no other cookie.
 - These are Reddit's internal endpoints and page internals, so a Reddit update can break them.
 
-Status (2026-11-16): in a test subreddit, `post` published a text post (a Markdown body with bold text and two paragraphs) and a link post, and `comment` commented on the text post in Markdown. All three rendered as written and were then deleted. `rules`, `recent` and `comments` were checked against live subreddits and the account's own posts. A link post with a `flair` id from `rules` went up with that flair in a subreddit that requires one. An image post, a JPEG screenshot with a body and a flair, was published (2026-11-18) in a subreddit that requires a flair, and showed its image, flair and body. That subreddit's AutoModerator held it for its moderators (`removed` was `automod_filtered`), so check `removed` after posting. Replying (`comment` with `parent`) was added on 2026-11-21 from the form Reddit's reply box sends: the same create-comment address, plus the box's `parentId` and `commentDepth`. `comments` with `parent` was checked on a live thread; no reply has been posted through `comment` yet.
+Status (2026-11-16): in a test subreddit, `post` published a text post (a Markdown body with bold text and two paragraphs) and a link post, and `comment` commented on the text post in Markdown. All three rendered as written and were then deleted. `rules`, `recent` and `comments` were checked against live subreddits and the account's own posts. A link post with a `flair` id from `rules` went up with that flair in a subreddit that requires one. An image post, a JPEG screenshot with a body and a flair, was published (2026-11-18) in a subreddit that requires a flair, and showed its image, flair and body. That subreddit's AutoModerator held it for its moderators (`removed` was `automod_filtered`), so check `removed` after posting. Replying (`comment` with `parent`) was added on 2026-11-21 from the form Reddit's reply box sends: the same create-comment address, plus the box's `parentId` and `commentDepth`. `comments` with `parent` was checked on a live thread; no reply has been posted through `comment` yet. A gallery of three PNG images with a Markdown body and a flair was published in r/LLMDevs (2026-12-08), not held (`removed` null): Reddit's JSON read it back as a gallery of three with the flair and the body.
 
 ## linkedin.js
 
@@ -306,9 +306,9 @@ Posts and comments as you on LinkedIn, by driving LinkedIn's own post composer a
 
 | Function | What it does |
 | --- | --- |
-| `prepare` | Adds a hidden file input, `#li-media`, for `fill` to put one image or video in. A text-only post doesn't need it. |
+| `prepare` | Adds a hidden file input, `#li-media`, for `fill` to put one image or video in, on any LinkedIn page. A text-only post or comment doesn't need it. |
 | `post` | Publishes `text` through the feed's Start a post composer, with the file in `#li-media` attached if there is one, and returns the post's `id` and `url`. Args: `text`. It needs text, media or both. |
-| `comment` | Posts a comment as you on the post the tab is showing and returns its `comment` id and `url`. Args: `post` (the post's URL, such as `url` from `post`), `text`. |
+| `comment` | Posts a comment as you on the post the tab is showing, with the image in `#li-media` attached if there is one (LinkedIn takes one per comment), and returns its `comment` id and `url`. Args: `post` (the post's URL, such as `url` from `post`), `text`. It needs text, an image or both. |
 | `recent` | Your latest posts, newest first, from your activity page, without reposts or other activity: id, url, date, text. Args: `limit` (default 10, at most 50). |
 | `comments` | The comments the post's page shows, with `mine` marking yours. Args: `post` (its URL). |
 
@@ -325,7 +325,7 @@ chrome-devtools --target <name> adapter linkedin.js comment -a post=<url from po
 Things to know:
 
 - Attaching media needs a chrome-devtools whose `fill` takes a local file path when the selector matches a file input.
-- Run `post` on the feed and `comment` on the post's own page. LinkedIn serves the post page from its older web app, whose comment box differs from the feed's.
+- Run `post` on the feed and `comment` on the post's own page. Since December 2026 LinkedIn serves the post page from its newer web app, whose comment box is a TipTap editor with a Share photo button; `comment` and `comments` handle that page, and the older one (a Quill box, which takes text only) in case LinkedIn still serves it.
 - LinkedIn's media editor loads a file only while its tab is showing, so `post` refuses to attach one in a background tab. Run `select-page` straight before `post`, with Chrome not hidden behind other windows: in testing, the tab sometimes went back to hidden within seconds. A text-only post and `comment` don't need the tab showing: in dry runs from a background tab, both got as far as LinkedIn's Post and Comment buttons.
 - `post` finds LinkedIn's buttons by their English names (Start a post, Media, Next, Post), so it needs LinkedIn's interface in English.
 - Each line of `text` is a line of the post or comment, blank lines included. Pasting text into LinkedIn's composer drops blank lines; `post` doesn't paste but builds the lines in LinkedIn's editor, one paragraph per line and an empty one per blank line, as pressing Enter does.
@@ -335,14 +335,15 @@ Things to know:
 - `post` stops if a composer is already open, or if the composer opens with a saved draft in it, so it never posts over your draft.
 - `post` returns once LinkedIn has added the post to your feed. For a video, that's after LinkedIn has uploaded and processed it, so a long video takes a while; `post` waits up to 10 minutes.
 - `post` empties `#li-media` once the post is published, so running it again can't post the same media twice. A page reload removes the input: run `prepare` and `fill` again.
-- `comment` checks that the tab shows the post you named, so it can't comment on the wrong one. A reply (`parent`) needs a page that shows that comment, such as its permalink: `comment` opens the comment's reply box and sends that box's own form, which adds Reddit's `parentId` and `commentDepth`. Pass `post` as a URL: the CLI turns a bare 19-digit id into a rounded number, so `comment` refuses one.
+- `comment` checks that the tab shows the post you named, so it can't comment on the wrong one. Pass `post` as a URL: the CLI turns a bare 19-digit id into a rounded number, so `comment` refuses one. An image goes in through the comment box's Share photo button, which needs the tab showing, as the composer's media editor does.
+- After a reload, the newer post page shows only the first comments under its sort, with no way to load more, so `comments` can miss recent ones. A comment's own link (the `url` from `comment`) shows it.
 - The `url` from `comment` has the form LinkedIn's Copy link to comment uses. A link to the post with only `commentUrn` added opened the post without showing the comment.
 - `recent` runs on your activity page (`https://www.linkedin.com/in/me/recent-activity/all/`) and sees what the page has loaded, usually a few weeks. `comments` runs on the post's page, like `comment`.
 - `post` and `comment` publish immediately, publicly, and can't be undone from here. Agents: confirm the text, any image or video, and the post to comment on with the user first.
 - Both put the text in through LinkedIn's own editors and press LinkedIn's own buttons, so LinkedIn's code sends every request with its tokens, and the adapter never reads tokens or cookies. To learn the new post's id, `post` watches the page's requests after Post and reads only the id from the one that adds the post to your feed.
 - These are LinkedIn's page internals, so a LinkedIn update can break them.
 
-Status (2026-11-16): `post` published an 8-second, 11 MB video with text from the feed, and `comment` commented on it from the post's page. LinkedIn's own success toast linked to the same post URL `post` returned, and the reloaded post page showed the video, the text and the comment under the id `comment` returned. A second, text-only post had a line break, a blank line and two blank lines in a row, and a comment on it had a line break and a blank line; LinkedIn stored and showed both exactly as written. Both posts were then deleted, with their comments. An image post, a JPEG screenshot, was also published (2026-11-18), with a comment: the post showed the image, and its hashtags, an inline one included, were links. `recent` and `comments` were checked against the account's own posts, and the dates `recent` reads from post ids matched when the posts were made.
+Status (2026-11-16): `post` published an 8-second, 11 MB video with text from the feed, and `comment` commented on it from the post's page. LinkedIn's own success toast linked to the same post URL `post` returned, and the reloaded post page showed the video, the text and the comment under the id `comment` returned. A second, text-only post had a line break, a blank line and two blank lines in a row, and a comment on it had a line break and a blank line; LinkedIn stored and showed both exactly as written. Both posts were then deleted, with their comments. An image post, a JPEG screenshot, was also published (2026-11-18), with a comment: the post showed the image, and its hashtags, an inline one included, were links. `recent` and `comments` were checked against the account's own posts, and the dates `recent` reads from post ids matched when the posts were made. On 2026-12-08, after LinkedIn moved its post page to its newer web app, `comment` posted five text comments and two image-only comments there, and `comments` listed them with `mine` set; a comment's own link showed its image.
 
 ## v2ex.js
 

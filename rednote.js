@@ -8,8 +8,9 @@
 //
 //   chrome-devtools --target <name> select-page
 //   chrome-devtools --target <name> navigate https://creator.xiaohongshu.com/publish/publish
-//   chrome-devtools --target <name> adapter <skill-folder>/scripts/rednote.js prepare
+//   chrome-devtools --target <name> adapter <skill-folder>/scripts/rednote.js prepare [-a count=3]
 //   chrome-devtools --target <name> fill '#rednote-media' clip.mp4
+//   chrome-devtools --target <name> fill '#rednote-media-2' second.png
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/rednote.js post -a title="..." -a description="..." [-a hashtags="AI工具, 大模型"] [-a visibility=everyone|friends|only_me]
 //   chrome-devtools --target <name> navigate https://www.xiaohongshu.com/explore
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/rednote.js comment -a note=<url from post> -a text="..."
@@ -20,9 +21,9 @@
 //
 // recent and comments only read. recent runs on the creator site and lists your latest notes, newest first, up to 10 (the note manager's first page), with id, a url that opens the note, date and title; the note manager gives titles, not the notes' text. comments runs on www.xiaohongshu.com and lists the first comments on a note, marking yours with mine. RedNote wants the xsec_token in the note's link for that, so pass a url from post or recent.
 //
-// prepare adds a hidden file input for fill to put one video or image in. The publish page's own input would start the page's uploader instead.
+// prepare adds hidden file inputs for fill, one file each: #rednote-media, and with count (up to 18) #rednote-media-2 and so on. The publish page's own input would start the page's uploader instead.
 //
-// post uploads that file, publishes it as a video note for a video and as an image note for an image (one JPEG, PNG or WebP), returns its id and a url that opens it, and empties the input, so posting again needs a new fill. title is optional and at most 20 characters, counted as the publish page counts them: a Chinese character as one, two ASCII characters as one. The note's text is description, a blank line, then the hashtags (separated by spaces or commas, with or without #). A hashtag links only to an existing RedNote topic, so post looks each one up first and stops before uploading anything if one isn't a topic, naming the closest topics. Names match exactly first, then ignoring case. A #tag inside description is a topic too, linked where it stands: it needs a space before it, and one after it in Chinese text, and it's looked up like the others. visibility is everyone unless given; friends means mutual follows only. Comments and copying the note's text are allowed, the publish page's defaults. The cover of a video note is the video's first frame.
+// post uploads those files, publishes them as a video note for one video and as an image note for images (up to 18 JPEG, PNG or WebP images, shown in the inputs' order), returns its id and a url that opens it, and empties the inputs, so posting again needs new fills. title is optional and at most 20 characters, counted as the publish page counts them: a Chinese character as one, two ASCII characters as one. The note's text is description, a blank line, then the hashtags (separated by spaces or commas, with or without #). A hashtag links only to an existing RedNote topic, so post looks each one up first and stops before uploading anything if one isn't a topic, naming the closest topics. Names match exactly first, then ignoring case. A #tag inside description is a topic too, linked where it stands: it needs a space before it, and one after it in Chinese text, and it's looked up like the others. visibility is everyone unless given; friends means mutual follows only. Comments and copying the note's text are allowed, the publish page's defaults. The cover of a video note is the video's first frame.
 //
 // comment posts a comment on a note and returns its id. Pass the note's URL or its 24-character id.
 //
@@ -33,6 +34,8 @@
 // post and comment publish immediately as you and cannot be undone from here. Agents: confirm the video or image, the title, the text and the visibility with the user first.
 
 const INPUT_ID = 'rednote-media';
+// The most images one image note holds, as the publish page allows.
+const MAX_IMAGES = 18;
 const CREATOR = 'https://creator.xiaohongshu.com';
 const EDITH = 'https://edith.xiaohongshu.com';
 // The publish page's codes for who can see a note. 2 and 3 are its "hide from" and "only show to" lists, which need user ids.
@@ -237,13 +240,24 @@ function noteId(value) {
   return id.toLowerCase();
 }
 
-// Adds the hidden file input that fill puts the video or image in. It lasts until the page reloads.
-async function prepare() {
+// Adds the hidden file inputs that fill puts the video or images in, one file each: #rednote-media, and with count #rednote-media-2 and so on. They last until the page reloads.
+async function prepare(ctx) {
   videoTools();
-  if (!document.getElementById(INPUT_ID)) {
-    document.body.append(Object.assign(document.createElement('input'), { type: 'file', id: INPUT_ID, accept: 'video/*,image/*', hidden: true }));
+  const count = Math.min(Math.max(Math.trunc(Number(ctx.args.count)) || 1, 1), MAX_IMAGES);
+  const selectors = [];
+  for (let n = 1; n <= count; n++) {
+    const id = n === 1 ? INPUT_ID : `${INPUT_ID}-${n}`;
+    if (!document.getElementById(id)) document.body.append(Object.assign(document.createElement('input'), { type: 'file', id, accept: 'video/*,image/*', hidden: true }));
+    selectors.push(`#${id}`);
   }
-  return { selector: `#${INPUT_ID}` };
+  return { selector: selectors[0], selectors };
+}
+
+// The inputs prepare added, in order: #rednote-media, then #rednote-media-2, #rednote-media-3 and so on.
+function mediaInputs() {
+  const number = (input) => Number(input.id.slice(INPUT_ID.length + 1));
+  const more = [...document.querySelectorAll(`input[type="file"][id^="${INPUT_ID}-"]`)].filter((i) => number(i) > 1).sort((a, b) => number(a) - number(b));
+  return [document.getElementById(INPUT_ID), ...more].filter(Boolean);
 }
 
 // The part of the publish request both kinds of note share: the text, topics, audience and the note's type, video for a video note and normal for an image note.
@@ -302,36 +316,39 @@ async function videoInfo(media, file) {
   };
 }
 
-// Uploads the image in one PUT, as the cover frame goes up, and returns the image part of the publish request as the publish page builds it for an image note: the file id, the size, no filter or template, no stickers, and the mime type and size in KB.
-async function imageInfo(file) {
-  const bitmap = await createImageBitmap(file).catch(() => {
-    throw new Error(`Could not read ${file.name} as an image. RedNote takes JPEG, PNG and WebP.`);
-  });
-  const { width, height } = bitmap;
-  bitmap.close();
-  const p = await permit('image');
-  await storage(p, 'PUT', p.fileIds[0], { signed: { 'content-length': file.size }, body: new Uint8Array(await file.arrayBuffer()) });
-  return {
-    images: [
-      {
-        file_id: p.fileIds[0],
-        width,
-        height,
-        metadata: { source: -1, image_template: null },
-        stickers: { version: 2, floating: [] },
-        extra_info_json: JSON.stringify({ mimeType: file.type, image_metadata: { origin_size: file.size / 1024 } }),
-      },
-    ],
-  };
+// Uploads each image in one PUT, as the cover frame goes up, one after another, and returns the image part of the publish request as the publish page builds it for an image note: per image the file id, the size, no filter or template, no stickers, and the mime type and size in KB.
+async function imageInfo(files) {
+  const images = [];
+  for (const file of files) {
+    const bitmap = await createImageBitmap(file).catch(() => {
+      throw new Error(`Could not read ${file.name} as an image. RedNote takes JPEG, PNG and WebP.`);
+    });
+    const { width, height } = bitmap;
+    bitmap.close();
+    const p = await permit('image');
+    await storage(p, 'PUT', p.fileIds[0], { signed: { 'content-length': file.size }, body: new Uint8Array(await file.arrayBuffer()) });
+    images.push({
+      file_id: p.fileIds[0],
+      width,
+      height,
+      metadata: { source: -1, image_template: null },
+      stickers: { version: 2, floating: [] },
+      extra_info_json: JSON.stringify({ mimeType: file.type, image_metadata: { origin_size: file.size / 1024 } }),
+    });
+  }
+  return { images };
 }
 
 async function post(ctx) {
   const media = videoTools();
-  const input = document.getElementById(INPUT_ID);
-  const file = input?.files?.[0];
+  const files = mediaInputs().flatMap((input) => [...input.files]);
+  const [file] = files;
   if (!file) throw new Error(`No media to post. In this tab, run prepare, then fill '#${INPUT_ID}' <video or image>.`);
   const video = file.type.startsWith('video/');
-  if (!video && !file.type.startsWith('image/')) throw new Error(`RedNote takes a video (a video note) or an image (an image note); this file's type is ${file.type || 'unknown'}`);
+  if (video && files.length > 1) throw new Error('A video note holds one video and nothing else. Put the video alone in the inputs, or only images.');
+  const notImage = files.find((f) => !f.type.startsWith('image/'));
+  if (!video && notImage) throw new Error(`RedNote takes a video (a video note) or images (an image note); ${notImage.name}'s type is ${notImage.type || 'unknown'}`);
+  if (files.length > MAX_IMAGES) throw new Error(`An image note holds up to ${MAX_IMAGES} images; the inputs hold ${files.length}.`);
   const title = String(ctx.args.title ?? '').trim();
   if (titleLength(title) > 20) throw new Error(`title is ${titleLength(title)} characters as RedNote counts them (two ASCII characters as one); it allows 20`);
   const visibility = String(ctx.args.visibility ?? 'everyone');
@@ -354,12 +371,12 @@ async function post(ctx) {
   const desc = [body, topics.filter((t) => !placed.has(t.id)).map((t) => `#${t.name}[话题]#`).join(' ')].filter(Boolean).join('\n\t\n');
   const res = await call('POST', `${EDITH}/web_api/sns/v2/note`, {
     common: commonInfo(video ? 'video' : 'normal', { title, desc, topics, visibility }),
-    image_info: video ? null : await imageInfo(file),
+    image_info: video ? null : await imageInfo(files),
     video_info: video ? await videoInfo(media, file) : null,
   });
   if (!res.data?.id) throw new Error(`RedNote did not publish the note: ${res.msg || JSON.stringify(res).slice(0, 200)}`);
-  input.value = '';
-  return { id: res.data.id, url: await noteLink(res.data.id), kind: video ? 'video' : 'image', visibility, title, hashtags: topics.map((t) => t.name) };
+  mediaInputs().forEach((input) => { input.value = ''; });
+  return { id: res.data.id, url: await noteLink(res.data.id), kind: video ? 'video' : 'image', images: video ? 0 : files.length, visibility, title, hashtags: topics.map((t) => t.name) };
 }
 
 // How many items a list function returns: limit, from 1 to 10 (the note manager's first page), 10 unless given.

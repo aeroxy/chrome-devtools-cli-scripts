@@ -12,19 +12,22 @@
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/linkedin.js post -a text="..."
 //   chrome-devtools --target <name> navigate <url from post>
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/linkedin.js comment -a post=<url from post> -a text="..."
+//   chrome-devtools --target <name> adapter <skill-folder>/scripts/linkedin.js prepare
+//   chrome-devtools --target <name> fill '#li-media' picture.png
+//   chrome-devtools --target <name> adapter <skill-folder>/scripts/linkedin.js comment -a post=<url from post> [-a text="..."]
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/linkedin.js comments -a post=<url>
 //   chrome-devtools --target <name> navigate https://www.linkedin.com/in/me/recent-activity/all/
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/linkedin.js recent [-a limit=10]
 //
 // recent and comments only read. recent runs on your activity page and lists your latest posts, newest first, with id, url, date and text, leaving out reposts and other activity. It sees what the page has loaded, usually a few weeks. comments runs on the post's page and lists the comments it shows, marking yours with mine.
 //
-// prepare adds a hidden file input for fill to put one image or video in. A text-only post needs no prepare, fill or select-page.
+// prepare adds a hidden file input for fill to put one image or video in, on any LinkedIn page. A text-only post or comment needs no prepare, fill or select-page.
 //
 // post runs on the feed. It opens the Start a post composer, attaches the file in #li-media if there is one, puts text in, presses Post, and returns the post's id and url once LinkedIn has added the post to your feed, which for a video is after LinkedIn has uploaded and processed it. It empties the input, so posting again needs a new fill. It leaves the composer's audience and comment settings as LinkedIn shows them (Anyone for both, in testing). Each line of text is a line of the post, blank lines included: post builds the lines in LinkedIn's editor, which keeps the blank lines that pasting into the composer drops. LinkedIn links hashtags and web addresses itself; an @name stays plain text. LinkedIn's media editor loads a file only while its tab is showing, so post refuses to attach one in a background tab: run select-page first.
 //
-// comment runs on the post's own page, which LinkedIn still serves from its older web app, and returns the comment's id and url. It keeps line breaks in text, blank lines included. Pass the post's URL as post: comment checks it against the page so it can't comment on the wrong post.
+// comment runs on the post's own page and returns the comment's id and url. It keeps line breaks in text, blank lines included. With an image in #li-media it attaches that image to the comment (LinkedIn takes one per comment) and empties the input; the text is then optional. Pass the post's URL as post: comment checks it against the page so it can't comment on the wrong post. LinkedIn moved its post page to its newer web app in December 2026; comment and comments handle that page, and the older one too in case LinkedIn still serves it.
 //
-// How it works: both functions put the text in through LinkedIn's own editors (TipTap in the composer, Quill in the comment box) and press LinkedIn's own buttons, so LinkedIn's code sends every request and adds its tokens; this file never reads tokens or cookies. To attach a file, post hands it to the file input LinkedIn's media editor clicks open, instead of letting the file chooser open. To learn the new post's id, post watches the requests the page sends after Post and reads only the id from the one that adds the post to your feed. These are LinkedIn's page internals, so a LinkedIn update can break them. They follow LinkedIn's web app as of November 2026.
+// How it works: both functions put the text in through LinkedIn's own editors (TipTap in the composer and in the newer post page's comment box, Quill in the older one's) and press LinkedIn's own buttons, so LinkedIn's code sends every request and adds its tokens; this file never reads tokens or cookies. To attach a file, post hands it to the file input LinkedIn's media editor clicks open, and comment to the one its Share photo button clicks open, instead of letting the file chooser open. To learn the new post's id, post watches the requests the page sends after Post and reads only the id from the one that adds the post to your feed. These are LinkedIn's page internals, so a LinkedIn update can break them. They follow LinkedIn's web app as of November 2026.
 //
 // post and comment publish immediately as you, publicly, and cannot be undone from here. Agents: confirm the text, any image or video, and the post to comment on with the user first.
 
@@ -61,10 +64,8 @@ function startButton() {
   return start;
 }
 
-// The media editor asks for files by clicking a file input of its own. While it opens, a click on a file input gets the file instead of the file chooser.
-async function attach(file) {
-  const media = button(composer(), 'Media');
-  if (!media) throw new Error("LinkedIn's composer has no Media button. Discard the post in LinkedIn and retry.");
+// LinkedIn asks for a file by clicking a file input of its own. While trigger is pressed, a click on a file input gets the file instead of the file chooser.
+async function handOver(trigger, file, message) {
   const click = HTMLInputElement.prototype.click;
   let handed = false;
   HTMLInputElement.prototype.click = function () {
@@ -77,11 +78,17 @@ async function attach(file) {
     this.dispatchEvent(new Event('change', { bubbles: true }));
   };
   try {
-    media.click();
-    await until(() => handed, 20, "LinkedIn's media editor didn't ask for a file. Discard the post in LinkedIn and retry.");
+    trigger.click();
+    await until(() => handed, 20, message);
   } finally {
     HTMLInputElement.prototype.click = click;
   }
+}
+
+async function attach(file) {
+  const media = button(composer(), 'Media');
+  if (!media) throw new Error("LinkedIn's composer has no Media button. Discard the post in LinkedIn and retry.");
+  await handOver(media, file, "LinkedIn's media editor didn't ask for a file. Discard the post in LinkedIn and retry.");
   const next = await until(() => enabled(button(mediaEditor(), 'Next')), 120, `LinkedIn's media editor didn't finish loading ${file.name}. LinkedIn takes JPEG, PNG, GIF, WebP, AVIF and BMP images and common video formats.`);
   next.click();
   await until(() => !mediaEditor() && composer(), 30, "LinkedIn's media editor didn't close. Check the tab.");
@@ -112,7 +119,7 @@ function watchFeed() {
 
 // Adds the hidden file input that fill puts the image or video in. It lasts until the page reloads.
 async function prepare() {
-  startButton();
+  if (location.hostname !== 'www.linkedin.com') throw new Error('This runs on LinkedIn. Open the feed or the post in this tab, signed in, first.');
   if (!document.getElementById(INPUT_ID)) {
     document.body.append(Object.assign(document.createElement('input'), { type: 'file', id: INPUT_ID, accept: 'image/*,video/*', hidden: true }));
   }
@@ -174,10 +181,28 @@ function commentUrl(urn) {
   return `https://www.linkedin.com/feed/update/urn:li:${thread}?commentUrn=${encode(urn)}&dashCommentUrn=${encode(`urn:li:fsd_comment:(${commentId},urn:li:${thread})`)}`;
 }
 
-// The post page's comment form and the post it belongs to, checked against the post named in value so nothing runs on the wrong post.
+// The newer post page's comment box: its TipTap editor, and the part of the page that holds the box's buttons. Found afresh each time, because the page re-renders the box as it changes.
+function commentBox() {
+  const box = document.querySelector('[aria-label="Text editor for creating comment"]');
+  let area = box;
+  while (area && !button(area, 'Share photo')) area = area.parentElement;
+  return box?.editor && area ? { box, area } : null;
+}
+
+// The newer post page's comments, each a block whose componentkey carries the comment's urn.
+const COMMENT_KEY = 'replaceableComment_';
+const newComments = () => [...document.querySelectorAll(`[componentkey^="${COMMENT_KEY}urn:li:comment:"]`)];
+const urnOf = (el) => el.getAttribute('componentkey').slice(COMMENT_KEY.length);
+
+// The post page's comment box and the post it belongs to, checked against the post named in value so nothing runs on the wrong post. On the newer page that's { id }; on the older one, its comment form and thread.
 async function postPage(value) {
   const id = postId(value);
-  const form = await until(() => document.querySelector('form.comments-comment-box__form'), 15, `This runs on the post's page. Open ${value} in this tab first.`);
+  const found = await until(() => document.querySelector('form.comments-comment-box__form') ?? commentBox(), 15, `This runs on the post's page. Open ${value} in this tab first.`);
+  if (!(found instanceof HTMLFormElement)) {
+    if (!location.href.includes(id)) throw new Error(`This tab shows ${location.href}, not post ${id}. Open that post's page first.`);
+    return { id };
+  }
+  const form = found;
   const thread = form.closest('[data-urn]');
   if (!thread) throw new Error("This page's comment box isn't the one this adapter knows. LinkedIn has changed its post page and this adapter needs updating.");
   if (!location.href.includes(id) && !thread.dataset.urn.includes(id)) throw new Error(`This tab shows ${thread.dataset.urn}, not post ${id}. Open that post's page first.`);
@@ -206,8 +231,22 @@ async function recent(ctx) {
 
 // The comments the post's page shows, marking yours by the link on the page's own profile card, which appears a moment after the page. mine is null if the card never does. It sees only comments the page has loaded, the first ones under its sort.
 async function comments(ctx) {
-  const { thread } = await postPage(ctx.args.post);
+  const { id, thread } = await postPage(ctx.args.post);
   const handle = (href) => /\/in\/([^/?#]+)/.exec(href ?? '')?.[1];
+  if (!thread) {
+    // You are the profile linked beside the comment box, outside any comment.
+    let me;
+    for (let el = commentBox()?.box; el && !me; el = el.parentElement) {
+      me = handle([...el.querySelectorAll('a[href*="/in/"]')].find((a) => !a.closest(`[componentkey^="${COMMENT_KEY}"]`))?.getAttribute('href'));
+    }
+    return {
+      post: `urn:li:activity:${id}`,
+      comments: newComments().map((c) => {
+        const author = [...c.querySelectorAll('a[href*="/in/"]')].find((a) => a.innerText.trim());
+        return { id: urnOf(c), author: author?.innerText.trim().split('\n')[0], mine: me ? handle(author?.getAttribute('href')) === me : null, text: c.querySelector('[data-testid="expandable-text-box"]')?.innerText.trim() ?? '' };
+      }),
+    };
+  }
   const card = await until(() => document.querySelector('a[class*="profile-card"][href*="/in/"], [class*="profile-card"] a[href*="/in/"]'), 10, 'no profile card').catch(() => null);
   const me = handle(card?.getAttribute('href'));
   return {
@@ -221,10 +260,42 @@ async function comments(ctx) {
   };
 }
 
+// Comments on the newer post page: the image first, through the box's Share photo button, then the text, then Comment. The new comment is the one that wasn't on the page before.
+async function commentNew(id, text, input) {
+  const file = input?.files?.[0];
+  if (!text && !file) throw new Error(`Pass text, or put an image in #${INPUT_ID} with prepare and fill, or both`);
+  if (file && !file.type.startsWith('image/')) throw new Error(`A LinkedIn comment takes an image; this file's type is ${file.type || 'unknown'}`);
+  const before = new Set(newComments().map(urnOf));
+  if (file) {
+    const share = button(commentBox().area, 'Share photo');
+    await handOver(share, file, "LinkedIn's comment box didn't ask for a photo. Reload the post's page and retry.");
+    // The photo shows in the box with a button to remove it.
+    await until(() => commentBox()?.area.querySelector('img[src^="blob:"], img[src^="data:"]') || enabled(button(commentBox()?.area, 'Comment')), 30, `LinkedIn's comment box didn't take ${file.name}. Check the box in the tab.`);
+  }
+  if (text) {
+    commentBox()
+      .box.editor.chain()
+      .focus()
+      .clearContent(true)
+      .insertContent(text.split('\n').map((line) => ({ type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [] })))
+      .run();
+  }
+  // As in the older box, give the box a moment to pass its content on before pressing Comment.
+  await sleep(1000);
+  const send = await until(() => enabled(button(commentBox()?.area, 'Comment')), 30, "LinkedIn didn't offer its Comment button. Check the comment box in the tab.");
+  send.click();
+  const created = await until(() => newComments().find((c) => !before.has(urnOf(c))), 60, "LinkedIn didn't show the new comment within a minute. Reload the post's page to check before commenting again.");
+  if (input) input.value = '';
+  const urn = urnOf(created);
+  return { post: `urn:li:activity:${id}`, comment: urn, url: commentUrl(urn), text, media: file ? file.name : null };
+}
+
 async function comment(ctx) {
   const text = plain(ctx.args.text);
+  const page = await postPage(ctx.args.post);
+  if (!page.thread) return commentNew(page.id, text, document.getElementById(INPUT_ID));
   if (!text) throw new Error('text is required');
-  const { form, thread } = await postPage(ctx.args.post);
+  const { form, thread } = page;
   const quill = form.querySelector('.ql-container')?.__quill;
   if (!quill) throw new Error("This page's comment box isn't the one comment knows. LinkedIn has changed its post page and this adapter needs updating.");
 
