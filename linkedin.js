@@ -23,7 +23,7 @@
 //
 // prepare adds a hidden file input for fill to put one image or video in, on any LinkedIn page. A text-only post or comment needs no prepare, fill or select-page.
 //
-// post runs on the feed. It opens the Start a post composer, attaches the file in #li-media if there is one, puts text in, presses Post, and returns the post's id and url once LinkedIn has added the post to your feed, which for a video is after LinkedIn has uploaded and processed it. It empties the input, so posting again needs a new fill. It leaves the composer's audience and comment settings as LinkedIn shows them (Anyone for both, in testing). Each line of text is a line of the post, blank lines included: post builds the lines in LinkedIn's editor, which keeps the blank lines that pasting into the composer drops. LinkedIn links hashtags and web addresses itself; an @name stays plain text. LinkedIn's media editor loads a file only while its tab is showing, so post refuses to attach one in a background tab: run select-page first.
+// post runs on the feed. It opens the Start a post composer, attaches the file in #li-media if there is one, puts text in, presses Post, and returns the post's id and url once LinkedIn has added the post to your feed, which for a video is after LinkedIn has uploaded and processed it. It empties the input, so posting again needs a new fill. It leaves the composer's audience and comment settings as LinkedIn shows them (Anyone for both, in testing). Each line of text is a line of the post, blank lines included: post builds the lines in LinkedIn's editor, which keeps the blank lines that pasting into the composer drops. LinkedIn links hashtags and web addresses itself. An @name at the start of a line or after a space becomes a tag, as picking it from LinkedIn's suggestions does: post types it into the editor a letter at a time and takes the suggestion whose name, in letters and digits, is the handle (@subquadratic is the company Subquadratic), and returns them as tags. If LinkedIn suggests no such name, post discards the composer and stops before posting, naming what LinkedIn suggested; write the name without @ to keep it plain. An @ after anything else, as in (@name or a@b.com, stays plain, as LinkedIn suggests nothing there. LinkedIn's media editor loads a file only while its tab is showing, so post refuses to attach one in a background tab: run select-page first.
 //
 // comment runs on the post's own page and returns the comment's id and url. It keeps line breaks in text, blank lines included. With an image in #li-media it attaches that image to the comment (LinkedIn takes one per comment) and empties the input; the text is then optional. Pass the post's URL as post: comment checks it against the page so it can't comment on the wrong post. LinkedIn moved its post page to its newer web app in December 2026; comment and comments handle that page, and the older one too in case LinkedIn still serves it.
 //
@@ -57,6 +57,13 @@ const composer = () => document.querySelector(`[data-sdui-screen="${COMPOSER}"]`
 // The media editor opens over the composer and leaves with Next.
 const mediaEditor = () => [...document.querySelectorAll('dialog[open]')].find((d) => button(d, 'Next'));
 const plain = (value) => String(value ?? '').replace(/\r\n?/g, '\n').trim();
+
+// An @name in text, to become a tag: @ at the start of a line or after a space, then letters, digits, dots, dashes and underscores, not ending in a dot or dash. LinkedIn suggests names only there (its allowedPrefixes), so an @ after anything else, as in (@name or a@b.com, stays plain text.
+const MENTION = /(^|[  \n])@([\p{L}\p{N}](?:[\p{L}\p{N}_.-]*[\p{L}\p{N}_])?)/gu;
+// Stands in for each tag while the lines go in, so that each tag can then be made in its place. An invisible separator, which no post text has.
+const MARK = '⁣';
+// Letters and digits only, lowercased, to match a handle to the name LinkedIn suggests: @subquadratic is Subquadratic, @googledeepmind is Google DeepMind.
+const squash = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 
 function startButton() {
   const start = document.querySelector('[aria-label="Start a post"]')?.closest('[role="button"]');
@@ -93,6 +100,78 @@ async function attach(file) {
   next.click();
   await until(() => !mediaEditor() && composer(), 30, "LinkedIn's media editor didn't close. Check the tab.");
 }
+
+// Puts text in LinkedIn's editor, one paragraph per line as pressing Enter makes (the composer sends paragraphs joined by a newline), with each @name made a tag in its place. Returns the tags.
+async function compose(editor, text) {
+  const handles = [];
+  const marked = text.replace(MENTION, (_, before, handle) => {
+    handles.push(handle);
+    return `${before}${MARK}${handles.length}${MARK}`;
+  });
+  editor
+    .chain()
+    .clearContent(true)
+    .insertContent(marked.split('\n').map((line) => ({ type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [] })))
+    .run();
+  if (handles.length) await sleep(800);
+  const tags = [];
+  for (const [i, handle] of handles.entries()) tags.push({ handle, name: await tag(editor, `${MARK}${i + 1}${MARK}`, handle) });
+  return tags;
+}
+
+// Closes the composer and discards what's in it, so a post that stopped leaves no draft behind.
+async function discard() {
+  button(composer(), 'Dismiss')?.click();
+  const prompt = await until(() => [...document.querySelectorAll('dialog[open]')].find((d) => /Save this post as a draft/.test(d.innerText)) || (!composer() && 'closed'), 10, '').catch(() => null);
+  if (prompt && prompt !== 'closed') [...prompt.querySelectorAll('button')].find((b) => b.innerText.trim() === 'Discard')?.click();
+  await until(() => !composer(), 10, "LinkedIn's composer didn't close. Discard the post in the tab.").catch(() => {});
+}
+
+// Makes the tag for handle where the mark for it stands, as picking from LinkedIn's suggestions does: types @ and the handle into the editor a letter at a time, moves to the suggestion whose name matches the handle with ArrowDown, and takes it with Enter. LinkedIn searches as the query changes, not on text put in at once, and its list needs a moment after the @ to open: typed straight on, no list came. A click on a suggestion closes the composer instead. Returns the name LinkedIn tagged.
+async function tag(editor, mark, handle) {
+  let from = -1;
+  editor.state.doc.descendants((node, pos) => {
+    if (from < 0 && node.isText && node.text.includes(mark)) from = pos + node.text.indexOf(mark);
+  });
+  if (from < 0) throw new Error(`Lost the place for @${handle} in LinkedIn's editor. Discard the post in LinkedIn and retry.`);
+  editor.chain().focus().setTextSelection({ from, to: from + mark.length }).deleteSelection().run();
+  await sleep(500);
+  editor.chain().focus().insertContent('@').run();
+  await sleep(700);
+  for (const c of handle) {
+    editor.chain().focus().insertContent(c).run();
+    await sleep(200);
+  }
+  const options = () => [...(composer()?.querySelectorAll('[role="listbox"] [role="option"]') ?? [])];
+  const name = (o) => o.innerText.split('\n')[0].trim();
+  const want = squash(handle);
+  let seen = [];
+  const match = await until(() => {
+    seen = options().map(name);
+    return options().find((o) => squash(name(o)) === want);
+  }, 10, '').catch(() => null);
+  if (!match) throw new Error(`LinkedIn suggests no one named @${handle}${seen.length ? `: it suggests ${seen.join(', ')}` : ''}. Nothing was posted. Use the handle that matches the name on LinkedIn, or write the name without @ to keep it plain text.`);
+  const key = (k) => editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true }));
+  for (let i = 0; i <= options().length && match.getAttribute('aria-selected') !== 'true'; i++) {
+    key('ArrowDown');
+    await sleep(100);
+  }
+  // Read before Enter: the list then closes, and a detached option's text runs its lines together.
+  const tagged = name(match);
+  if (match.getAttribute('aria-selected') !== 'true') throw new Error(`Couldn't move to ${tagged} in LinkedIn's suggestions. Nothing was posted.`);
+  const before = mentions(editor);
+  key('Enter');
+  await until(() => mentions(editor) > before, 5, `LinkedIn didn't tag ${tagged}. Nothing was posted.`);
+  return tagged;
+}
+
+const mentions = (editor) => {
+  let n = 0;
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === 'mention') n++;
+  });
+  return n;
+};
 
 // Resolves with the activity id of the next post the page adds to the top of the feed, read from the request it sends for that.
 function watchFeed() {
@@ -140,12 +219,13 @@ async function post(ctx) {
   const editor = await until(() => composer()?.querySelector('.tiptap.ProseMirror[role="textbox"]')?.editor, 20, "LinkedIn's composer didn't open. Reload the feed and retry.");
   if (!editor.isEmpty) throw new Error('LinkedIn opened the composer with a saved draft in it. Post or discard the draft in LinkedIn first.');
   if (file) await attach(file);
-  // One paragraph per line, as pressing Enter makes. The composer sends paragraphs joined by a newline.
-  editor
-    .chain()
-    .clearContent(true)
-    .insertContent(text.split('\n').map((line) => ({ type: 'paragraph', content: line ? [{ type: 'text', text: line }] : [] })))
-    .run();
+  let tags;
+  try {
+    tags = await compose(editor, text);
+  } catch (e) {
+    await discard();
+    throw e;
+  }
   const send = await until(() => enabled(button(composer(), 'Post')), 20, 'LinkedIn kept Post disabled. Check the composer in the tab: the text may be over its length limit.');
 
   const feed = watchFeed();
@@ -159,7 +239,7 @@ async function post(ctx) {
       }),
     ]);
     if (input) input.value = '';
-    return { id: `urn:li:activity:${id}`, url: `https://www.linkedin.com/feed/update/urn:li:activity:${id}/`, text, media: file ? file.name : null };
+    return { id: `urn:li:activity:${id}`, url: `https://www.linkedin.com/feed/update/urn:li:activity:${id}/`, text, media: file ? file.name : null, tags };
   } finally {
     feed.stop();
   }
