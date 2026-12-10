@@ -39,7 +39,12 @@ const CODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234
 // One of Instagram's named modules. Its require returns undefined for a module the page hasn't loaded.
 function ig(name) {
   if (typeof window.require !== 'function') throw new Error('This needs an Instagram page. Open https://www.instagram.com/ in this tab, signed in, first.');
-  const module = window.require(name);
+  let module;
+  try {
+    module = window.require(name);
+  } catch {
+    // Newer builds throw for a module the page hasn't loaded, where older ones returned undefined.
+  }
   if (!module || !Object.keys(module).length) throw new Error(`Instagram's ${name} module isn't on this page. Reload the tab and retry. If that doesn't help, Instagram has changed its web app and this adapter needs updating.`);
   return module;
 }
@@ -49,7 +54,12 @@ function within(promise, seconds, what) {
 }
 
 async function composer() {
-  const loaded = window.require?.('PolarisCreationAPI');
+  let loaded;
+  try {
+    loaded = window.require?.('PolarisCreationAPI');
+  } catch {
+    // Not loaded yet: newer builds throw here instead of returning undefined.
+  }
   if (!loaded || !Object.keys(loaded).length) await within(ig('JSResourceForInteraction')(COMPOSER).load(), 30, "Loading Instagram's composer");
   return { api: ig('PolarisCreationAPI'), parser: ig('PolarisCreationVideoSourceMetadata'), uploader: ig('PolarisAPIRuploadVideo'), helpers: ig('PolarisUploadHelpers') };
 }

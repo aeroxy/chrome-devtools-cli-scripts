@@ -3,7 +3,7 @@
 // @domain       x.com
 // ==/UserAdapter==
 
-// Post and reply on X as you, through the API client X's own web app uses, in a signed-in tab.
+// Post and reply on X as you, through the code X's own web app uses, in a signed-in tab.
 //
 //   chrome-devtools --target <name> navigate https://x.com/home
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/x.js prepare [-a count=4]
@@ -14,7 +14,7 @@
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/x.js recent [-a limit=10]
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/x.js replies -a post=<url>
 //
-// recent and replies only read. recent lists your latest posts, newest first, as your profile's Posts tab does (your replies in your own threads included, reposts left out), with id, url, date, replyTo (the post it replies to, or null) and text, links expanded from t.co. replies lists the replies X shows under a post, marking yours with mine.
+// recent and replies only read. recent lists your latest posts, newest first, as your profile's Posts tab does (it can show a reply of yours under your own post; reposts left out), with id, url, date, replyTo (the post it replies to, or null) and text, links expanded from t.co. replies lists the replies X shows under a post, marking yours with mine.
 //
 // prepare adds hidden file inputs for fill, one file each: #x-media, and with count (up to 4) #x-media-2 and so on. A text-only post needs neither prepare nor fill.
 //
@@ -22,125 +22,123 @@
 //
 // reply posts a reply to a post and returns its id and url, with the media in the inputs attached the same way, and empties them. It needs text, media or both. Pass the post's URL: the CLI turns a bare 19-digit id into a rounded number. Replying to your own latest post, one after another, makes a thread.
 //
-// Run them on any signed-in x.com page. X's page kept answering from a background tab in testing.
+// recent and replies run on any signed-in x.com page. post and reply need a page where X has loaded its composer, such as https://x.com/home or a post's page.
 //
-// How it works: X's web app hands its API client to Redux thunks, so this file dispatches one to the page's store and borrows the client. The client adds the bearer token, the CSRF token and x-client-transaction-id itself, so this file never touches tokens or cookies. CreateTweet's query id and feature list come from X's own operation module in the page, so they follow X's current build. Media goes up to upload.x.com through the same client in chunks (INIT, APPEND, FINALIZE, then STATUS until X has processed it). These are X's internal endpoints and page internals, so an X update can break them. The requests follow what the web app sent in November 2026.
+// How it works: X's web app is a React app whose router hands every page a context holding the Relay environment X runs its GraphQL through and the signed-in account. This file finds the router in React's tree and sends CreateTweet, UserOriginalsTimeline and TweetDetail through that environment's network layer, so X's own code adds the bearer token, the CSRF token, the transaction id and any other header X requires; this file never touches tokens or cookies. An operation's query id comes from X's code in the page, where the Relay compiler writes it beside the operation's name, so it follows X's current build; when the code for a page isn't loaded yet, the router loads it. Media goes up through X's own uploader, imported from the module X's composer uses, which processes and uploads the file as the composer does. These are X's internal endpoints and page internals, so an X update can break them. The requests follow what the web app sent in December 2026.
 //
 // post and reply publish immediately as you, publicly unless the account is protected, and cannot be undone from here. Agents: confirm the text and any media with the user first.
 
 const INPUT_ID = 'x-media';
 // The most images one post carries, as X allows. A GIF or a video goes alone.
 const MAX_IMAGES = 4;
-// Upload chunk size. X's APPEND command takes up to 5 MB per chunk.
-const CHUNK_BYTES = 4 * 1024 * 1024;
+// X's uploader module holds this URL; nothing else in X's code does.
+const UPLOAD_URL = 'upload.x.com/i/media/upload.json';
 
-let borrowed;
-let readState;
+let found;
+let loaded;
 
-// What X's web app gives its Redux thunks: { api, featureSwitches, ... }. The store sits on the React root's Provider.
+// X's router: its options.context holds relayEnvironment, viewerId and viewerScreenName. It sits on React's tree, which X renders into the document.
 function app() {
-  if (borrowed) return borrowed;
-  const root = document.getElementById('react-root');
-  const key = root && Object.keys(root).find((k) => k.startsWith('__reactContainer$'));
-  const fibers = key ? [root[key]] : [];
-  while (fibers.length && !borrowed) {
+  if (found) return found;
+  const key = Object.keys(document).find((k) => k.startsWith('__reactContainer$'));
+  const fibers = key ? [document[key]] : [];
+  while (fibers.length && !found) {
     const fiber = fibers.pop();
-    const store = fiber.memoizedProps?.store;
-    if (store?.dispatch && store.getState) {
-      try {
-        store.dispatch((dispatch, getState, extra) => {
-          borrowed = extra;
-          readState = getState;
-        });
-      } catch {
-        // A store without thunks: reported below.
-      }
-      break;
-    }
+    if (fiber.memoizedProps?.router?.options?.context?.relayEnvironment) found = fiber.memoizedProps.router;
     if (fiber.sibling) fibers.push(fiber.sibling);
     if (fiber.child) fibers.push(fiber.child);
   }
-  if (!borrowed?.api?.apiClient?.graphQLFullResponse) {
-    throw new Error("Could not find X's API client in this page. Open https://x.com/home in this tab, signed in, and retry. If that doesn't help, X has changed its web app and this adapter needs updating.");
+  if (!found) throw new Error("Could not find X's web app in this page. Open https://x.com/home in this tab, signed in, and retry. If that doesn't help, X has changed its web app and this adapter needs updating.");
+  return found;
+}
+
+// The signed-in account's user id and handle.
+function me() {
+  const { viewerId, viewerScreenName } = app().options.context;
+  if (!viewerId) throw new Error('This tab is not signed in to X. Sign in, open https://x.com/home, and retry.');
+  return { id: viewerId, handle: viewerScreenName };
+}
+
+// The code X's page has loaded, as [url, source] pairs: its module scripts and the modules preloaded for them, which is where Vite lists every chunk it loads. Read again after the router loads more.
+async function loadedCode() {
+  const urls = [...new Set([...document.querySelectorAll('script[type="module"][src], link[rel="modulepreload"][href]')].map((e) => e.src || e.href))];
+  loaded ??= new Map();
+  await Promise.all(urls.filter((u) => !loaded.has(u)).map(async (u) => loaded.set(u, await fetch(u).then((r) => r.text(), () => ''))));
+  return [...loaded];
+}
+
+// A GraphQL operation's request parameters, from X's code in the page. The Relay compiler writes each as params:{id:`…`,metadata:{},name:`CreateTweet`,operationKind:`mutation`,text:null,providedVariables:{…}}. When the operation isn't loaded and path is given, the router loads the code of the page at path first.
+async function operation(name, path) {
+  const pattern = new RegExp(`params:\\{id:(["'\`])([\\w-]+)\\1,metadata:\\{[^}]*\\},name:\\1${name}\\1,operationKind:\\1(\\w+)\\1,text:null(?:,providedVariables:\\{([^}]*)\\})?`);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (const [, source] of await loadedCode()) {
+      const match = pattern.exec(source);
+      if (match) {
+        const provided = (match[4] ?? '').split(',').map((p) => p.split(':')[0]).filter(Boolean);
+        return { params: { id: match[2], metadata: {}, name, operationKind: match[3], text: null }, provided };
+      }
+    }
+    if (!path || attempt) break;
+    const router = app();
+    await Promise.all(router.matchRoutes(path, {}).map((m) => router.loadRouteChunk(router.routesById[m.routeId])));
   }
-  return borrowed;
+  if (name === 'CreateTweet') throw new Error("X's composer isn't loaded in this page. Open https://x.com/home in this tab and retry.");
+  throw new Error(`Could not find X's ${name} operation in this page. Reload the tab and retry. If that doesn't help, X has changed its web app and this adapter needs updating.`);
 }
 
-// X's own document for a GraphQL operation: its query id and the feature switches it sends. Each lives in a small webpack module of its own.
-function operation(name) {
-  let load;
-  window.webpackChunk_twitter_responsive_web?.push([[Symbol('x')], {}, (r) => { load = r; }]);
-  const id = load && Object.keys(load.m).find((k) => {
-    const src = String(load.m[k]);
-    return src.includes('exports={queryId:') && src.includes(`operationName:"${name}"`);
-  });
-  const doc = id && load(id);
-  if (doc?.operationName !== name || !doc.queryId) throw new Error(`Could not find X's ${name} operation in this page. Reload the tab and retry.`);
-  return doc;
-}
-
-// Runs a GraphQL operation through X's client, which fills in the feature switches. X reports refusals (duplicate post, too long, spam checks) as errors beside the data.
-async function graphql(name, variables) {
+// Runs a GraphQL operation through the network layer of X's Relay environment. Relay adds provided variables, which switch optional fields of a post on or off; this file asks for them off, except the one that says the viewer is signed in. X reports refusals (duplicate post, too long, spam checks) as errors, beside the data or, with none, as the error X's network layer throws.
+async function graphql(name, variables, path) {
+  const { params, provided } = await operation(name, path);
+  for (const key of provided) variables[key] ??= key.includes('isloggedin');
+  const refused = (errors) => new Error(`X refused ${name}: ${errors.map((e) => `${e.message}${e.code ? ` (code ${e.code})` : ''}`).join('; ')}`);
   let res;
   try {
-    res = await app().api.apiClient.graphQLFullResponse(operation(name), variables);
+    res = await new Promise((resolve, reject) => app().options.context.relayEnvironment.getNetwork().execute(params, variables, {}).subscribe({ next: resolve, error: reject, complete: resolve }));
   } catch (error) {
-    throw new Error(`${name} failed: ${error?.message ?? error}`);
+    throw error?.errors?.length ? refused(error.errors) : new Error(`${name} failed: ${error?.message ?? error}`);
   }
-  if (res?.errors?.length) throw new Error(`X refused ${name}: ${res.errors.map((e) => `${e.message}${e.code ? ` (code ${e.code})` : ''}`).join('; ')}`);
+  if (res?.errors?.length) throw refused(res.errors);
   return res?.data;
 }
 
-// One call to upload.x.com through X's client, which sends the same auth headers X's uploader does.
-function upload(method, params, form) {
-  return app().api.apiClient.dispatch({ host: 'https://upload.x.com', path: '/i/media/upload.json', method, params, ...(form ? { data: form, headers: { 'content-type': 'multipart/form-data' } } : {}) });
+// X's own upload function, from the module its composer uses: the export that refuses an `Unsupported media file`. It takes a File and uploadOptions() and resolves to { mediaId, mediaKey } once X has processed the file.
+async function uploader() {
+  const url = (await loadedCode()).find(([, source]) => source.includes(UPLOAD_URL))?.[0];
+  if (!url) throw new Error("X's media uploader isn't loaded in this page. Open https://x.com/home in this tab and retry.");
+  const exports = Object.values(await import(url)).filter((v) => typeof v === 'function');
+  // The module's initializer, which sets the upload URL; X's composer has usually run it already, and it no longer names the URL once it has.
+  exports.find((f) => f.length === 0 && String(f).includes(UPLOAD_URL))?.();
+  const upload = exports.find((f) => String(f).includes('Unsupported media file'));
+  if (!upload) throw new Error("Could not find X's media uploader in this page. X has changed its web app and this adapter needs updating.");
+  return upload;
 }
 
-// The media_category X's uploader uses for each kind of file.
-function mediaCategory(file) {
-  if (file.type === 'image/gif') return 'tweet_gif';
-  if (file.type.startsWith('image/')) return 'tweet_image';
-  if (file.type.startsWith('video/')) return 'amplify_video';
+// The options X's composer gives its uploader: the video limits from X's feature switches, longer when the account's subscription allows long videos, which then go to X's long-video endpoint.
+function uploadOptions() {
+  const { featureSwitches: switches, viewerClaims: claims } = app().options.context;
+  const long = (claims.isTrue('subscriptions_long_video_upload') && switches.isTrue('subscriptions_long_video_upload')) || switches.isTrue('blue_longer_video_enabled');
+  const limit = (name, fallback) => switches.getNumberValue(`media_async_upload_${long ? 'longer_video_' : ''}max_video_${name}`, fallback);
+  return { videoLimits: { maxDurationSeconds: limit('duration', long ? 600 : 140), maxFileSizeBytes: limit('size', long ? 1024 : 512) * 1048576 }, withLongVideoEndpoint: long };
+}
+
+// What X calls each kind of file it posts.
+function mediaKind(file) {
+  if (file.type === 'image/gif') return 'gif';
+  if (file.type.startsWith('image/')) return 'image';
+  if (file.type.startsWith('video/')) return 'video';
   throw new Error(`X takes an image, a GIF or a video; this file's type is ${file.type || 'unknown'}`);
 }
 
-// Uploads the file and waits until X has processed it, as the web app does before posting. Returns the media id.
-async function uploadMedia(file) {
-  const started = await upload('POST', { command: 'INIT', total_bytes: file.size, media_type: file.type, media_category: mediaCategory(file) });
-  const id = started?.media_id_string;
-  if (!id) throw new Error('X did not start the media upload');
-  for (let start = 0, index = 0; start < file.size; start += CHUNK_BYTES, index++) {
-    const form = new FormData();
-    form.append('media', file.slice(start, start + CHUNK_BYTES), 'blob');
-    await upload('POST', { command: 'APPEND', media_id: id, segment_index: index }, form);
-  }
-  let info = (await upload('POST', { command: 'FINALIZE', media_id: id, allow_async: true }))?.processing_info;
-  // X says how long to wait between checks. The cap only keeps a stuck video from holding the CLI forever.
-  for (let check = 0; info && info.state !== 'succeeded'; check++) {
-    if (info.state === 'failed') throw new Error(`X could not process the media: ${info.error?.message ?? 'processing failed'}`);
-    if (check === 300) throw new Error('X was still processing the media after 300 checks. Nothing was posted.');
-    await new Promise((resolve) => setTimeout(resolve, (info.check_after_secs || 1) * 1000));
-    info = (await upload('GET', { command: 'STATUS', media_id: id }))?.processing_info;
-  }
-  return id;
-}
-
-// Publishes with CreateTweet, as the web app's composer does. semantic_annotation_options is what the composer sent from a profile page (a post) and a post's page (a reply).
+// Publishes with CreateTweet and the variables X's composer sends: the text, then media and reply only when there are any.
 async function createTweet(text, { mediaIds = [], replyTo } = {}) {
   const data = await graphql('CreateTweet', {
     tweet_text: text,
+    ...(mediaIds.length ? { media: { media_entities: mediaIds.map((id) => ({ media_id: id })), possibly_sensitive: false } } : {}),
     ...(replyTo ? { reply: { in_reply_to_tweet_id: replyTo, exclude_reply_user_ids: [] } } : {}),
-    media: { media_entities: mediaIds.map((id) => ({ media_id: id, tagged_users: [] })), possibly_sensitive: false },
-    semantic_annotation_ids: [],
-    disallowed_reply_options: null,
-    semantic_annotation_options: { composition_signal_1: true, source: replyTo ? 'Unknown' : 'Profile' },
   });
-  const result = data?.create_tweet?.tweet_results?.result;
-  // Posts with limited visibility come wrapped as { tweet }.
-  const tweet = result?.tweet ?? result;
-  if (!tweet?.rest_id) throw new Error(`X did not return the new post: ${JSON.stringify(data).slice(0, 200)}`);
-  const handle = tweet.core?.user_results?.result?.core?.screen_name;
-  return { id: tweet.rest_id, url: `https://x.com/${handle ?? 'i/web'}/status/${tweet.rest_id}` };
+  const id = data?.create_tweet?.tweet_results?.rest_id;
+  if (!id) throw new Error(`X did not return the new post: ${JSON.stringify(data).slice(0, 200)}`);
+  return { id, url: `https://x.com/${me().handle}/status/${id}` };
 }
 
 // A post's id from its URL, passed as the arg called name. A bare id passed with -a arrives as a number the CLI has already rounded, so it is refused rather than used.
@@ -154,36 +152,28 @@ function postId(value, name = 'to') {
 // How many items a list function returns: limit, from 1 to 50, 10 unless given.
 const limitFrom = (value) => Math.min(Math.max(Math.trunc(Number(value)) || 10, 1), 50);
 
-// The signed-in account's user id, from the web app's session state.
-function myId() {
-  app();
-  const id = readState?.().session?.user_id;
-  if (!id) throw new Error('Could not find the signed-in account in this page. Open https://x.com/home in this tab, signed in, and retry.');
-  return id;
-}
-
-// Every post in an X API response, in the order X lists them. X wraps some posts in a visibility envelope.
+// Every post in an X API response, in the order X lists them, each once. X wraps some posts in a visibility envelope.
 function postsIn(data) {
-  const found = new Map();
+  const posts = new Map();
   const walk = (node) => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) return node.forEach(walk);
     const post = node.__typename === 'TweetWithVisibilityResults' ? node.tweet : node.__typename === 'Tweet' ? node : null;
-    if (post?.rest_id && post.legacy && !found.has(post.rest_id)) found.set(post.rest_id, post);
+    if (post?.rest_id && post.details && !posts.has(post.rest_id)) posts.set(post.rest_id, post);
     Object.values(node).forEach(walk);
   };
   walk(data);
-  return [...found.values()];
+  return [...posts.values()];
 }
 
-const handleOf = (post) => post.core?.user_results?.result?.core?.screen_name ?? post.core?.user_results?.result?.legacy?.screen_name;
+const authorOf = (post) => post.core?.user_results?.result;
 
-// A post's text as written: X's long-post text when there is one, links expanded from t.co, and the t.co link X adds for attached media left out.
+// A post's text as written: X's long-post text when there is one, links expanded from t.co, and the t.co link X adds at the end for attached media left out.
 function textOf(post) {
   const note = post.note_tweet?.note_tweet_results?.result;
-  let text = note?.text ?? post.legacy.full_text ?? '';
-  for (const u of [...(note?.entity_set?.urls ?? []), ...(post.legacy.entities?.urls ?? [])]) if (u.url && u.expanded_url) text = text.split(u.url).join(u.expanded_url);
-  for (const m of post.legacy.entities?.media ?? []) if (m.url) text = text.split(m.url).join('');
+  let text = note?.text ?? post.details.full_text ?? '';
+  for (const u of [...(note?.entity_set?.urls ?? []), ...(post.url_entities ?? [])]) if (u.url && u.expanded_url) text = text.split(u.url).join(u.expanded_url);
+  if (post.media_entities2?.length) text = text.replace(/\s*https:\/\/t\.co\/\w+$/, '');
   return text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').trim();
 }
 
@@ -199,8 +189,8 @@ function mediaInputs() {
 // The files in those inputs, checked against what one post can carry: up to 4 images, or one GIF or video.
 function mediaFiles() {
   const files = mediaInputs().flatMap((input) => [...input.files]);
-  files.forEach(mediaCategory);
-  if (files.length > 1 && files.some((f) => mediaCategory(f) !== 'tweet_image')) throw new Error('X posts a GIF or a video on its own. Put one GIF or video, or up to 4 images, in the inputs.');
+  files.forEach(mediaKind);
+  if (files.length > 1 && files.some((f) => mediaKind(f) !== 'image')) throw new Error('X posts a GIF or a video on its own. Put one GIF or video, or up to 4 images, in the inputs.');
   if (files.length > MAX_IMAGES) throw new Error(`X posts up to ${MAX_IMAGES} images at a time; the inputs hold ${files.length}.`);
   return files;
 }
@@ -220,10 +210,13 @@ async function prepare(ctx) {
   return { selector: selectors[0], selectors };
 }
 
-// Uploads the files one after another, keeping their order.
+// Uploads the files one after another, keeping their order, and returns their media ids.
 async function uploadAll(files) {
+  if (!files.length) return [];
+  const upload = await uploader();
+  const options = uploadOptions();
   const ids = [];
-  for (const file of files) ids.push(await uploadMedia(file));
+  for (const file of files) ids.push((await upload(file, options)).mediaId);
   return ids;
 }
 
@@ -231,6 +224,7 @@ async function post(ctx) {
   const text = postText(ctx.args.text);
   const files = mediaFiles();
   if (!text && !files.length) throw new Error(`Pass text, or put media in #${INPUT_ID} with prepare and fill, or both`);
+  await operation('CreateTweet');
   const posted = await createTweet(text, { mediaIds: await uploadAll(files) });
   clearMedia();
   return { ...posted, text, media: files.map((f) => f.name) };
@@ -238,29 +232,29 @@ async function post(ctx) {
 
 // Your latest posts, newest first, as your profile's Posts tab lists them, without reposts.
 async function recent(ctx) {
-  const userId = myId();
+  const { id: userId, handle } = me();
   const limit = limitFrom(ctx.args.limit);
-  const data = await graphql('UserTweets', { userId, count: limit + 5, includePromotedContent: false, withQuickPromoteEligibilityTweetFields: true, withVoice: true });
+  const data = await graphql('UserOriginalsTimeline', { screenName: handle, count: limit + 5, cursor: null, sortByMostLiked: false }, `/${handle}`);
   return postsIn(data)
-    .filter((p) => p.legacy.user_id_str === userId && !p.legacy.retweeted_status_result)
+    .filter((p) => authorOf(p)?.rest_id === userId && !p.retweeted_status_results)
     .sort((a, b) => (BigInt(b.rest_id) > BigInt(a.rest_id) ? 1 : -1))
     .slice(0, limit)
-    .map((p) => ({ id: p.rest_id, url: `https://x.com/${handleOf(p) ?? 'i/web'}/status/${p.rest_id}`, date: new Date(p.legacy.created_at).toISOString(), replyTo: p.legacy.in_reply_to_status_id_str ?? null, text: textOf(p) }));
+    .map((p) => ({ id: p.rest_id, url: `https://x.com/${handle}/status/${p.rest_id}`, date: new Date(p.details.created_at_ms).toISOString(), replyTo: p.reply_to_results?.rest_id ?? null, text: textOf(p) }));
 }
 
 // The replies X shows under a post on its page, marking yours. Your own replies come first, as X lists a thread.
 async function replies(ctx) {
   const id = postId(ctx.args.post, 'post');
-  const userId = myId();
-  const data = await graphql('TweetDetail', { focalTweetId: id, with_rux_injections: false, rankingMode: 'Relevance', includePromotedContent: false, withCommunity: true, withQuickPromoteEligibilityTweetFields: true, withBirdwatchNotes: true, withVoice: true });
+  const { id: userId, handle } = me();
+  const data = await graphql('TweetDetail', { focalTweetId: id, cursor: null, rankingMode: null, referrer: null, withFocalTweet: true }, `/${handle}/status/${id}`);
   const posts = postsIn(data);
-  const conversation = posts.find((p) => p.rest_id === id)?.legacy.conversation_id_str;
+  const conversation = posts.find((p) => p.rest_id === id)?.legacy?.conversation_id_str;
   return {
     post: id,
     // X's post ids grow with time, so a larger id in the same conversation is a reply after the post.
     replies: posts
-      .filter((p) => p.legacy.conversation_id_str === conversation && BigInt(p.rest_id) > BigInt(id))
-      .map((p) => ({ id: p.rest_id, author: handleOf(p), mine: p.legacy.user_id_str === userId, replyTo: p.legacy.in_reply_to_status_id_str, text: textOf(p) })),
+      .filter((p) => p.legacy?.conversation_id_str === conversation && BigInt(p.rest_id) > BigInt(id))
+      .map((p) => ({ id: p.rest_id, author: authorOf(p)?.core?.screen_name, mine: authorOf(p)?.rest_id === userId, replyTo: p.reply_to_results?.rest_id ?? null, text: textOf(p) })),
   };
 }
 
@@ -269,6 +263,7 @@ async function reply(ctx) {
   const text = postText(ctx.args.text);
   const files = mediaFiles();
   if (!text && !files.length) throw new Error(`Pass text, or put media in #${INPUT_ID} with prepare and fill, or both`);
+  await operation('CreateTweet');
   const posted = await createTweet(text, { replyTo, mediaIds: await uploadAll(files) });
   clearMedia();
   return { ...posted, to: replyTo, text, media: files.map((f) => f.name) };

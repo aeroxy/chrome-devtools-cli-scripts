@@ -157,14 +157,14 @@ Status (2026-11-16): `post` published an 11 MB, 8-second video as only me, with 
 
 ## x.js
 
-Posts and replies as you on X, through the API client X's own web app uses, in a signed-in tab. `prepare` only adds a file input to the page, and `recent` and `replies` only read; `post` and `reply` publish.
+Posts and replies as you on X, through the code X's own web app uses, in a signed-in tab. `prepare` only adds a file input to the page, and `recent` and `replies` only read; `post` and `reply` publish.
 
 | Function | What it does |
 | --- | --- |
 | `prepare` | Adds hidden file inputs for `fill`, one file each: `#x-media`, and with `count` (up to 4) `#x-media-2` and so on. A text-only post doesn't need it. |
 | `post` | Publishes `text` with the media in those inputs attached, in their order (up to 4 images, or one GIF or video), and returns the post's `id` and `url`. Args: `text`. It needs text, media or both. |
 | `reply` | Posts a reply as you, with the media in the inputs attached the same way, and returns its `id` and `url`. Args: `to` (the post's URL, such as `url` from `post`), `text`. It needs text, media or both. |
-| `recent` | Your latest posts, newest first, as your profile's Posts tab lists them, with your replies in your own threads and without reposts: id, url, date, `replyTo` (null unless it replies to a post), text with links expanded from t.co. Args: `limit` (default 10, at most 50). |
+| `recent` | Your latest posts, newest first, as your profile's Posts tab lists them (it can show a reply of yours under your own post) and without reposts: id, url, date, `replyTo` (null unless it replies to a post), text with links expanded from t.co. Args: `limit` (default 10, at most 50). |
 | `replies` | The replies X shows under a post, with `mine` marking yours and links expanded. Args: `post` (its URL). |
 
 ```bash
@@ -178,16 +178,20 @@ chrome-devtools --target <name> adapter x.js reply -a to=<url from post> -a text
 Things to know:
 
 - Attaching media needs a chrome-devtools whose `fill` takes a local file path when the selector matches a file input.
-- Run it on any signed-in `x.com` page. X's page kept answering from a background tab in testing.
+- `recent` and `replies` run on any signed-in `x.com` page: when the page hasn't loaded the code they need, they have X's router load it. `post` and `reply` need a page where X has loaded its composer, such as `https://x.com/home` or a post's page; anywhere else they say so and send nothing. X's page kept answering from a background tab in testing.
 - Hashtags, @mentions and links in `text` work as typed: X links them itself. X applies its own length limit and duplicate-post check, and `post` passes X's error on.
 - A video is posted once X has finished processing it, as the web app does.
 - `post` empties `#x-media` once the post is published, so running it again can't post the same media twice. A page reload removes the input: run `prepare` and `fill` again.
 - Pass `to` as a URL. The CLI turns a bare 19-digit id into a rounded number, so `reply` refuses one. Replying to your own latest post, one after another, makes a thread. `post` and `reply` empty the inputs once they publish.
 - `post` and `reply` publish immediately, publicly unless the account is protected, and can't be undone from here. Agents: confirm the text and any media with the user before running them.
-- It borrows X's own API client from the page, which adds the bearer token, the CSRF token and the transaction id, so the adapter never reads tokens or cookies. The query id and feature list for posting come from X's code in the page, so they follow X's updates.
+- It sends X's GraphQL operations through the Relay environment X's web app runs its own through, found on the router in React's tree, and uploads with X's own uploader module, so X's code adds the bearer token, the CSRF token, the transaction id and any other header X requires, and the adapter never reads tokens or cookies. Query ids come from X's code in the page, so they follow X's updates.
+- A video goes up under the limits X's composer sets for the account, from X's feature switches: longer ones, on X's long-video endpoint, when the subscription allows them.
+- X's composer labels a post Made with AI when an attached file carries C2PA provenance saying so. `post` and `reply` send no such label.
 - These are X's internal endpoints and page internals, so an X update can break them.
 
 Status (2026-11-16): `post` published an 8-second, 11 MB video with text, and `reply` replied to it. Read back from X, the post had the video (720×1280) and the reply was attached to it; both were then deleted. An image post, a JPEG screenshot with text, was also published (2026-11-18): the post showed the image, and its hashtags, an inline one included, were links. `recent` and `replies` were checked against the account's own posts: `replies` found both link replies under a post, with their links expanded from t.co. A reply carrying two PNG images and no text was published (2026-12-08): the reply page showed both images.
+
+Status (2026-12-10): X replaced its web app (no `#react-root` and no webpack bundle), and the checks above were on the old one. On the new one, `recent`, `replies` and `prepare` were checked on the home page, the profile page and a post's page, with the code they need loaded by X's router where the page hadn't: `replies` found both link replies under a post, links expanded. X's uploader took a PNG and a 3-second MP4 from the inputs and returned their media ids, without posting them, and refused a video and an image together. CreateTweet was found on the home page and a post's page, and refused on the profile page. A post and a reply have not yet been published through the new web app.
 
 ## instagram.js
 

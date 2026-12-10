@@ -152,13 +152,17 @@ async function tag(editor, mark, handle) {
   }, 10, '').catch(() => null);
   if (!match) throw new Error(`LinkedIn suggests no one named @${handle}${seen.length ? `: it suggests ${seen.join(', ')}` : ''}. Nothing was posted. Use the handle that matches the name on LinkedIn, or write the name without @ to keep it plain text.`);
   const key = (k) => editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: k, code: k, bubbles: true, cancelable: true }));
-  for (let i = 0; i <= options().length && match.getAttribute('aria-selected') !== 'true'; i++) {
+  // LinkedIn can redraw the list as later search results arrive, leaving the option found above detached, so let it settle and look the option up afresh before each key.
+  const live = () => options().find((o) => squash(name(o)) === want);
+  await sleep(1500);
+  for (let i = 0; i <= options().length && live()?.getAttribute('aria-selected') !== 'true'; i++) {
     key('ArrowDown');
-    await sleep(100);
+    await sleep(150);
   }
+  const current = live();
   // Read before Enter: the list then closes, and a detached option's text runs its lines together.
-  const tagged = name(match);
-  if (match.getAttribute('aria-selected') !== 'true') throw new Error(`Couldn't move to ${tagged} in LinkedIn's suggestions. Nothing was posted.`);
+  const tagged = name(current ?? match);
+  if (current?.getAttribute('aria-selected') !== 'true') throw new Error(`Couldn't move to ${tagged} in LinkedIn's suggestions. Nothing was posted.`);
   const before = mentions(editor);
   key('Enter');
   await until(() => mentions(editor) > before, 5, `LinkedIn didn't tag ${tagged}. Nothing was posted.`);
