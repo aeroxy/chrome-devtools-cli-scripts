@@ -16,10 +16,9 @@
 //   chrome-devtools --target <name> fill '#li-media' picture.png
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/linkedin.js comment -a post=<url from post> [-a text="..."]
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/linkedin.js comments -a post=<url>
-//   chrome-devtools --target <name> navigate https://www.linkedin.com/in/me/recent-activity/all/
 //   chrome-devtools --target <name> adapter <skill-folder>/scripts/linkedin.js recent [-a limit=10]
 //
-// recent and comments only read. recent runs on your activity page and lists your latest posts, newest first, with id, url, date and text, leaving out reposts and other activity. It sees what the page has loaded, usually a few weeks. comments runs on the post's page and lists the comments it shows, marking yours with mine.
+// recent and comments only read, through LinkedIn's own API, from any LinkedIn page. recent lists your latest posts, newest first, with id, url, date and text, leaving out reposts of other people's posts. comments lists a post's comments with id, url, author, date and text, marking yours with mine.
 //
 // prepare adds a hidden file input for fill to put one image or video in, on any LinkedIn page. A text-only post or comment needs no prepare, fill or select-page.
 //
@@ -27,7 +26,9 @@
 //
 // comment runs on the post's own page and returns the comment's id and url. It keeps line breaks in text, blank lines included. With an image in #li-media it attaches that image to the comment (LinkedIn takes one per comment) and empties the input; the text is then optional. Pass the post's URL as post: comment checks it against the page so it can't comment on the wrong post. LinkedIn moved its post page to its newer web app in December 2026; comment and comments handle that page, and the older one too in case LinkedIn still serves it.
 //
-// How it works: both functions put the text in through LinkedIn's own editors (TipTap in the composer and in the newer post page's comment box, Quill in the older one's) and press LinkedIn's own buttons, so LinkedIn's code sends every request and adds its tokens; this file never reads tokens or cookies. To attach a file, post hands it to the file input LinkedIn's media editor clicks open, and comment to the one its Share photo button clicks open, instead of letting the file chooser open. To learn the new post's id, post watches the requests the page sends after Post and reads only the id from the one that adds the post to your feed. These are LinkedIn's page internals, so a LinkedIn update can break them. They follow LinkedIn's web app as of November 2026.
+// How recent and comments work: they ask LinkedIn's API (/voyager/api/) what LinkedIn's own pages ask it, with GET requests only. Like LinkedIn's web app, they send the JSESSIONID cookie's value as the csrf-token header; they never return or store it.
+//
+// How post and comment work: both functions put the text in through LinkedIn's own editors (TipTap in the composer and in the newer post page's comment box, Quill in the older one's) and press LinkedIn's own buttons, so LinkedIn's code sends every request and adds its tokens; this file never reads tokens or cookies. To attach a file, post hands it to the file input LinkedIn's media editor clicks open, and comment to the one its Share photo button clicks open, instead of letting the file chooser open. To learn the new post's id, post watches the requests the page sends after Post and reads only the id from the one that adds the post to your feed. These are LinkedIn's page internals, so a LinkedIn update can break them. They follow LinkedIn's web app as of November 2026.
 //
 // post and comment publish immediately as you, publicly, and cannot be undone from here. Agents: confirm the text, any image or video, and the post to comment on with the user first.
 
@@ -273,6 +274,22 @@ function commentBox() {
   return box?.editor && area ? { box, area } : null;
 }
 
+// A GET from LinkedIn's API, as its web app makes it: the csrf-token header is the JSESSIONID cookie's value, which LinkedIn keeps readable to scripts for this. Returns the normalized JSON, whose entities are in included.
+async function voyager(path) {
+  if (location.hostname !== 'www.linkedin.com') throw new Error('This runs on LinkedIn. Open any www.linkedin.com page in this tab, signed in, first.');
+  const token = /(?:^|;\s*)JSESSIONID="?([^";]+)"?/.exec(document.cookie)?.[1];
+  if (!token) throw new Error("This tab isn't signed in to LinkedIn (no JSESSIONID cookie). Sign in and retry.");
+  const res = await fetch(`/voyager/api/${path}`, {
+    credentials: 'include',
+    headers: { 'csrf-token': token, accept: 'application/vnd.linkedin.normalized+json+2.1', 'x-restli-protocol-version': '2.0.0' },
+  });
+  if (!res.ok) throw new Error(`LinkedIn's API answered ${res.status} to ${path.split('?')[0]}. LinkedIn may have changed it, and this adapter needs updating.`);
+  return res.json();
+}
+
+// The entities of one type in an API answer, by the end of their $type (".UpdateV2", ".Comment").
+const included = (doc, type) => (doc.included ?? []).filter((x) => x.$type?.endsWith(type));
+
 // The newer post page's comments, each a block whose componentkey carries the comment's urn.
 const COMMENT_KEY = 'replaceableComment_';
 const newComments = () => [...document.querySelectorAll(`[componentkey^="${COMMENT_KEY}urn:li:comment:"]`)];
@@ -298,48 +315,53 @@ const commentsIn = (thread) => [...thread.querySelectorAll('[data-id^="urn:li:co
 // How many items a list function returns: limit, from 1 to 50, 10 unless given.
 const limitFrom = (value) => Math.min(Math.max(Math.trunc(Number(value)) || 10, 1), 50);
 
-// Your latest posts, newest first, from your activity page, which also lists reposts and other activity: your own posts are the ones with an analytics link. The page loads more as it scrolls, so this sees what it has loaded, usually a few weeks. LinkedIn's post ids start with their creation time in milliseconds, shifted 22 bits.
+// Your latest posts, newest first, from LinkedIn's API: the share feed your profile's Activity shows, which also holds reposts. A repost of someone else's post has them as its actor, so your own posts are the ones whose actor is you. The API doesn't list them strictly by date, so they are sorted by id: LinkedIn's post ids start with their creation time in milliseconds, shifted 22 bits.
 async function recent(ctx) {
-  if (!location.pathname.includes('/recent-activity/')) throw new Error('recent runs on your activity page. Open https://www.linkedin.com/in/me/recent-activity/all/ in this tab first.');
-  const items = await until(() => { const found = [...document.querySelectorAll('[role="listitem"]')]; return found.length ? found : null; }, 20, "Your activity page didn't list anything. Reload it and retry.");
+  const limit = limitFrom(ctx.args.limit);
+  const me = await voyager('me');
+  const actor = `urn:li:member:${me.data.plainId}`;
+  const profile = included(me, '.MiniProfile')[0]?.dashEntityUrn;
+  if (!profile) throw new Error("LinkedIn's API didn't say who you are. LinkedIn may have changed it, and this adapter needs updating.");
   const posts = new Map();
-  for (const item of items) {
-    const id = /urn:li:activity:(\d+)/.exec(item.querySelector('a[href*="/analytics/post-summary/urn:li:activity:"]')?.getAttribute('href') ?? '')?.[1];
-    if (id && !posts.has(id)) posts.set(id, item.querySelector('[data-testid="expandable-text-box"]')?.innerText.trim() ?? '');
+  // Pages of 50 until there are enough of your own posts, the feed runs out, or four pages have gone by.
+  for (let start = 0; start < 200 && posts.size < limit; start += 50) {
+    const feed = await voyager(`identity/profileUpdatesV2?q=memberShareFeed&profileUrn=${encodeURIComponent(profile)}&count=50&start=${start}`);
+    for (const update of included(feed, '.UpdateV2')) {
+      const id = /urn:li:activity:(\d+)/.exec(update.updateMetadata?.urn ?? '')?.[1];
+      if (id && update.actor?.urn === actor && !posts.has(id)) posts.set(id, update.commentary?.text?.text ?? '');
+    }
+    if ((feed.data?.['*elements'] ?? []).length < 50) break;
   }
   return [...posts]
     .sort(([a], [b]) => (BigInt(b) > BigInt(a) ? 1 : -1))
-    .slice(0, limitFrom(ctx.args.limit))
+    .slice(0, limit)
     .map(([id, text]) => ({ id: `urn:li:activity:${id}`, url: `https://www.linkedin.com/feed/update/urn:li:activity:${id}/`, date: new Date(Number(BigInt(id) >> 22n)).toISOString(), text }));
 }
 
-// The comments the post's page shows, marking yours by the link on the page's own profile card, which appears a moment after the page. mine is null if the card never does. It sees only comments the page has loaded, the first ones under its sort.
+// A post's comments, from LinkedIn's API, in the order LinkedIn ranks them. mine marks yours (LinkedIn's own SELF), author is the commenter's name, and url opens the comment. The post can be named by any of its links: an activity, ugcPost or share URL.
 async function comments(ctx) {
-  const { id, thread } = await postPage(ctx.args.post);
-  const handle = (href) => /\/in\/([^/?#]+)/.exec(href ?? '')?.[1];
-  if (!thread) {
-    // You are the profile linked beside the comment box, outside any comment.
-    let me;
-    for (let el = commentBox()?.box; el && !me; el = el.parentElement) {
-      me = handle([...el.querySelectorAll('a[href*="/in/"]')].find((a) => !a.closest(`[componentkey^="${COMMENT_KEY}"]`))?.getAttribute('href'));
-    }
-    return {
-      post: `urn:li:activity:${id}`,
-      comments: newComments().map((c) => {
-        const author = [...c.querySelectorAll('a[href*="/in/"]')].find((a) => a.innerText.trim());
-        return { id: urnOf(c), author: author?.innerText.trim().split('\n')[0], mine: me ? handle(author?.getAttribute('href')) === me : null, text: c.querySelector('[data-testid="expandable-text-box"]')?.innerText.trim() ?? '' };
-      }),
-    };
+  postId(ctx.args.post); // the same checks and messages as comment
+  const [, kind, id] = /(activity|ugcPost|share)[:-](\d+)/.exec(String(ctx.args.post));
+  const thread = `urn:li:${kind}:${id}`;
+  const found = [];
+  const names = new Map();
+  for (let start = 0; start < 1000; start += 100) {
+    const doc = await voyager(`feed/comments?q=comments&updateId=${encodeURIComponent(thread)}&count=100&start=${start}`);
+    for (const p of included(doc, '.MiniProfile')) names.set(p.entityUrn, [p.firstName, p.lastName].filter(Boolean).join(' '));
+    for (const c of included(doc, '.MiniCompany')) names.set(c.entityUrn, c.name);
+    const page = included(doc, '.Comment');
+    found.push(...page);
+    if (page.length < 100 || found.length >= (doc.data?.paging?.total ?? 0)) break;
   }
-  const card = await until(() => document.querySelector('a[class*="profile-card"][href*="/in/"], [class*="profile-card"] a[href*="/in/"]'), 10, 'no profile card').catch(() => null);
-  const me = handle(card?.getAttribute('href'));
   return {
-    post: thread.dataset.urn,
-    comments: commentsIn(thread).map((c) => ({
-      id: c.dataset.id,
-      author: c.querySelector('.comments-comment-meta__description-title, .comments-post-meta__name-text')?.innerText.trim().split('\n')[0],
-      mine: me ? handle(c.querySelector('a[href*="/in/"]')?.getAttribute('href')) === me : null,
-      text: c.querySelector('.comments-comment-item__main-content, .update-components-text')?.innerText.trim() ?? '',
+    post: thread,
+    comments: found.map((c) => ({
+      id: c.urn,
+      url: commentUrl(c.urn),
+      author: names.get(c.commenter?.['*miniProfile'] ?? c.commenter?.['*miniCompany']) ?? null,
+      mine: c.commenter?.distance?.value === 'SELF',
+      date: c.createdTime ? new Date(c.createdTime).toISOString() : null,
+      text: c.commentV2?.text ?? '',
     })),
   };
 }
